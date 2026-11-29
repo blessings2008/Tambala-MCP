@@ -2,6 +2,7 @@ import { supabaseSelect } from '../../lib/supabase.js';
 import { getById } from '../../lib/database.js';
 import { getApprovedPortfolio } from '../portfolio.js';
 import { CLOSED_TASK_STATUSES, EXCLUDED_STATUSES, GROUNDING_RULES } from './rules.js';
+import { normalizePhoneFromLabel } from '../../channels/phone.js';
 
 type DbRow = Record<string, unknown>;
 
@@ -166,6 +167,8 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
   const decorateContact = (row: DbRow) => {
     const number = numberFor(row);
     const contacted = Boolean(number && sentNumbers.has(number));
+    const researchValidatedPhone = /Tambala Research/i.test(String(row.source ?? '')) && /Discovery queue ID:/i.test(String(row.notes ?? ''));
+    const hasWhatsAppCandidate = Boolean(digits(row.whatsapp) || (researchValidatedPhone && normalizePhoneFromLabel(row.phone)));
     const lastMessage = contacted
       ? sent.find((message) => digits(message.number) === number)?.sent_at ?? null
       : null;
@@ -177,6 +180,7 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
       next_follow_up_at: row.next_follow_up_at ?? null,
       notes: typeof row.notes === 'string' ? row.notes.slice(-500) : null,
       has_contact_number: Boolean(number), has_whatsapp_number: Boolean(digits(row.whatsapp)),
+      has_whatsapp_candidate: hasWhatsAppCandidate,
       has_verified_followup_destination: Boolean(digits(row.whatsapp) || contacted), has_successful_outreach: contacted,
       last_successful_outreach_at: lastMessage,
       last_customer_reply: typeof lastReply?.text === 'string' ? lastReply.text.slice(0, 500) : null,
@@ -249,7 +253,7 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
       by_status: counts(activeLeads),
       records: leadRecords.slice(0, 40),
       uncontacted_with_number: leadRecords.filter((lead) => lead.has_contact_number && !lead.has_successful_outreach).slice(0, 20),
-      uncontacted_with_whatsapp: leadRecords.filter((lead) => lead.has_whatsapp_number && !lead.has_successful_outreach).slice(0, 20),
+      uncontacted_with_whatsapp: leadRecords.filter((lead) => lead.has_whatsapp_candidate && !lead.has_successful_outreach).slice(0, 20),
     },
     clients: {
       total: clientRecords.length,
