@@ -85,7 +85,7 @@ export function classifyCustomerReply(value: string): CustomerReplyIntent {
   const text = value.trim().toLowerCase();
   if (/\b(?:we|i)\s+(?:formally\s+)?accept(?:\s+the)?\s+(?:quote|quotation|proposal)\b|\baccept(?:ed)?\s+(?:the\s+)?(?:quote|quotation|proposal)\b|\bgo ahead with (?:the )?(?:quote|quotation|proposal|project)\b|\bproceed with (?:the )?(?:quote|quotation|proposal|project)\b|\bwe agree to the quotation\b/.test(text)) return 'accepted';
   if (/\b(not interested|no thanks|not for us|we are not interested|don't need|dont need)\b/.test(text)) return 'not_interested';
-  if (/\b(early next year|next quarter|when (?:we|i) need|when need be|not in a position to make (?:any )?commitments|already have (?:someone|a team|the website|a website|our website)|we already have (?:the website|a website|someone|our website))\b/.test(text)) return 'deferred';
+  if (/\b(early next year|next quarter|confirm next week|will confirm next week|when (?:we|i) need|when need be|not in a position to make (?:any )?commitments|already have (?:someone|a team|the website|a website|our website)|we already have (?:the website|a website|someone|our website))\b/.test(text)) return 'deferred';
   if (/\b(yes|interested|sounds good|send (?:me )?(?:the )?(?:quote|quotation|details|proposal)|let's talk|lets talk|call me|contact me|discuss(?: further)?|try to meet|let's meet|lets meet|will advise (?:the )?date|talk to him|talk to her|talk to them|we can meet)\b/.test(text)) return 'interested';
   if (/[?]/.test(text) || /^\s*(what|how|when|where|who|why|which|can|could|would|do|does|is|are|please explain)\b/.test(text)) return 'question';
   return 'other';
