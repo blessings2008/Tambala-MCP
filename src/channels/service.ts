@@ -237,12 +237,14 @@ async function reconcileCustomerReply(input: {
       patch.status = 'follow_up';
       patch.next_follow_up_at = /early next year|not in a position to make/i.test(input.text)
         ? '2027-01-05T07:00:00.000Z'
-        : addBlantyreCalendarDays(input.receivedAt, 90);
+        : /confirm next week|will confirm next week/i.test(input.text)
+          ? addBlantyreBusinessDays(input.receivedAt, 3)
+          : addBlantyreCalendarDays(input.receivedAt, 90);
       break;
     case 'interested':
     case 'question':
       patch.status = 'interested';
-      patch.next_follow_up_at = addBlantyreBusinessDays(input.receivedAt, 3);
+      patch.next_follow_up_at = addBlantyreBusinessDays(input.receivedAt, 1);
       break;
     case 'accepted':
       patch.status = input.acceptanceRecorded ? 'won' : 'negotiating';
