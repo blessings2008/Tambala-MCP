@@ -504,11 +504,15 @@ async function verifyFollowupContact(number: string): Promise<boolean> {
     [lead.phone, lead.whatsapp].some((value) => normalizePhoneFromLabel(value) === number),
   );
   const clientMatches = clients.filter((client) =>
-    String(client.status).toLowerCase() === 'active' &&
+    ['active', 'lead'].includes(String(client.status).toLowerCase()) &&
     [client.phone, client.whatsapp].some((value) => normalizePhoneFromLabel(value) === number),
   );
   if (leadMatches.length + clientMatches.length !== 1) return false;
-  if (clientMatches.length === 1) return true;
+  if (clientMatches.length === 1) {
+    const client = clientMatches[0];
+    if (client && String(client.status).toLowerCase() === 'active') return true;
+    if (client && normalizePhoneFromLabel(client.whatsapp) === number) return isWhatsAppNumber(number);
+  }
   const lead = leadMatches[0];
   if (lead && normalizePhoneFromLabel(lead.whatsapp) === number && String(lead.status).toLowerCase() !== 'new') {
     return isWhatsAppNumber(number);
