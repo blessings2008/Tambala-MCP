@@ -13,7 +13,7 @@ import { loadPdfForSending } from '../documents/service.js';
 import { documentStore } from '../documents/store.js';
 import { markDocumentSent, recordQuotationAcceptance } from '../documents/acceptance.js';
 import { connectionState, evolutionConfig, evolutionConfigured, findMessages, isWhatsAppNumber, sendDocument, sendText } from './evolution.js';
-import { handleEvolutionWebhook, type FounderMessageEnvelope, type InboundDeps, type InboundSummary } from './inbound.js';
+import { handleEvolutionWebhook, type CustomerReplyIntent, type FounderMessageEnvelope, type InboundDeps, type InboundSummary } from './inbound.js';
 import { messageStore, type MessageStore } from './message-store.js';
 import { onApprovalDecided, processOutbox, queueMessage, type OutboxDeps, type QueueInput, type QueueResult, type SendOutcome } from './outbox.js';
 import { FOUNDER_DAILY_LIMIT } from './policy.js';
@@ -133,6 +133,129 @@ async function reconcileOutreachOutbox(outcomes: SendOutcome[]): Promise<void> {
       console.error('WhatsApp outbox task reconciliation failed:', outcome.id, error instanceof Error ? error.message : 'unknown error');
     }
   }
+}
+
+
+/** Africa/Blantyre is UTC+2 year-round; schedule CRM actions for 09:00 local time. */
+function addBlantyreBusinessDays(value: string, days: number): string {
+  const local = new Date(new Date(value).getTime() + 2 * 60 * 60_000);
+  let remaining = days;
+  while (remaining > 0) {
+    local.setUTCDate(local.getUTCDate() + 1);
+    const weekday = local.getUTCDay();
+    if (weekday !== 0 && weekday !== 6) remaining -= 1;
+  }
+  local.setUTCHours(7, 0, 0, 0);
+  return new Date(local.getTime() - 2 * 60 * 60_000).toISOString();
+}
+
+function addBlantyreCalendarDays(value: string, days: number): string {
+  const local = new Date(new Date(value).getTime() + 2 * 60 * 60_000);
+  local.setUTCDate(local.getUTCDate() + days);
+  local.setUTCHours(7, 0, 0, 0);
+  return new Date(local.getTime() - 2 * 60 * 60_000).toISOString();
+}
+
+/**
+ * Reconcile only provider-confirmed customer sends against an unambiguous CRM lead.
+ * First contact schedules the first follow-up after three working days. The first
+ * follow-up schedules one final attempt seven days later; after the second, automation
+ * pauses until the prospect replies. Queueing alone never changes CRM status.
+ */
+async function reconcileCustomerOutbox(outcomes: SendOutcome[]): Promise<void> {
+  if (!dbConfigured()) return;
+  for (const outcome of outcomes) {
+    if (outcome.status !== 'sent') continue;
+    try {
+      const message = await messageStore().byId(outcome.id);
+      if (!message || message.direction !== 'out' || message.audience !== 'client' ||
+          !message.number || !['outreach', 'followup'].includes(message.purpose)) continue;
+      const digits = message.number.replace(/\D/g, '');
+      const leads = await supabaseSelect<{
+        id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null;
+        status: string; next_follow_up_at: string | null; notes: string | null;
+      }>('leads', 'select=id,name,business_name,phone,whatsapp,status,next_follow_up_at,notes&limit=2000');
+      const matches = leads.filter((lead) =>
+        [lead.phone, lead.whatsapp].some((value) => String(value ?? '').replace(/\D/g, '') === digits),
+      );
+      if (matches.length !== 1) {
+        if (matches.length > 1) console.warn('CRM message reconciliation held: destination matches multiple leads.', { messageId: message.id });
+        continue;
+      }
+      const lead = matches[0];
+      if (['lost', 'won'].includes(String(lead.status).toLowerCase())) continue;
+      const sentAt = message.sent_at ?? new Date().toISOString();
+      const patch: Record<string, unknown> = { updated_at: sentAt };
+      const notes = String(lead.notes ?? '');
+      if (message.purpose === 'outreach') {
+        if (lead.status === 'new') patch.status = 'contacted';
+        patch.next_follow_up_at = addBlantyreBusinessDays(sentAt, 3);
+        patch.notes = notes + (notes ? '\n\n' : '') + '[CRM sync ' + sentAt + '] Provider-confirmed first WhatsApp outreach sent. First follow-up scheduled after three working days.';
+      } else {
+        const recent = await messageStore().recent(1000);
+        const followupCount = recent.filter((row) =>
+          row.direction === 'out' && row.audience === 'client' && row.purpose === 'followup' &&
+          row.status === 'sent' && row.number === message.number,
+        ).length;
+        patch.next_follow_up_at = followupCount <= 1 ? addBlantyreCalendarDays(sentAt, 7) : null;
+        patch.notes = notes + (notes ? '\n\n' : '') + '[CRM sync ' + sentAt + '] Provider-confirmed follow-up ' + followupCount + ' sent.' +
+          (followupCount >= 2 ? ' Automated follow-up sequence paused after two attempts.' : ' One final follow-up is scheduled seven days later.');
+      }
+      await supabaseUpdate('leads', patch, 'id=eq.' + encodeURIComponent(lead.id));
+      console.info('CRM lead updated from provider-confirmed customer message.', {
+        leadId: lead.id, purpose: message.purpose, status: patch.status ?? lead.status, nextFollowUpAt: patch.next_follow_up_at,
+      });
+    } catch (error) {
+      console.error('Customer-send CRM reconciliation failed:', outcome.id, error instanceof Error ? error.message : error);
+    }
+  }
+}
+
+/** Meaningful replies pause the no-response sequence and move the prospect into the right CRM stage. */
+async function reconcileCustomerReply(input: {
+  number: string; intent: CustomerReplyIntent; text: string; receivedAt: string; acceptanceRecorded: boolean;
+}): Promise<void> {
+  if (!dbConfigured()) return;
+  const digits = input.number.replace(/\D/g, '');
+  const leads = await supabaseSelect<{
+    id: string; phone: string | null; whatsapp: string | null; status: string; notes: string | null;
+  }>('leads', 'select=id,phone,whatsapp,status,notes&limit=2000');
+  const matches = leads.filter((lead) =>
+    [lead.phone, lead.whatsapp].some((value) => String(value ?? '').replace(/\D/g, '') === digits),
+  );
+  if (matches.length !== 1) return;
+  const lead = matches[0];
+  const patch: Record<string, unknown> = { updated_at: input.receivedAt };
+  const note = '[CRM reply ' + input.receivedAt + '] ' + input.intent + ': ' + input.text.slice(0, 500);
+  patch.notes = String(lead.notes ?? '') + (lead.notes ? '\n\n' : '') + note;
+  switch (input.intent) {
+    case 'not_interested':
+      patch.status = 'lost';
+      patch.next_follow_up_at = null;
+      break;
+    case 'deferred':
+      patch.status = 'follow_up';
+      patch.next_follow_up_at = /early next year|not in a position to make/i.test(input.text)
+        ? '2027-01-05T07:00:00.000Z'
+        : addBlantyreCalendarDays(input.receivedAt, 90);
+      break;
+    case 'interested':
+    case 'question':
+      patch.status = 'interested';
+      patch.next_follow_up_at = addBlantyreBusinessDays(input.receivedAt, 3);
+      break;
+    case 'accepted':
+      patch.status = input.acceptanceRecorded ? 'won' : 'negotiating';
+      patch.next_follow_up_at = input.acceptanceRecorded ? null : addBlantyreBusinessDays(input.receivedAt, 3);
+      break;
+    default:
+      return;
+  }
+  if (['lost', 'won'].includes(String(lead.status).toLowerCase()) && patch.status !== 'won') return;
+  await supabaseUpdate('leads', patch, 'id=eq.' + encodeURIComponent(lead.id));
+  console.info('CRM lead stage updated from customer reply.', {
+    leadId: lead.id, intent: input.intent, status: patch.status, nextFollowUpAt: patch.next_follow_up_at,
+  });
 }
 
 /** Send whatever is due. One pass at a time per process. */
@@ -295,6 +418,7 @@ export async function runOutbox(): Promise<SendOutcome[]> {
     // Claim one customer message per pass. Claiming a batch and then processing only one can strand the rest as `sending` if the worker restarts mid-pass.
     const outcomes = await processOutbox(productionOutboxDeps(), 1);
     await reconcileOutreachOutbox(outcomes);
+    await reconcileCustomerOutbox(outcomes);
     return outcomes;
   } finally {
     sending = false;
@@ -662,6 +786,7 @@ export function productionInboundDeps(store: MessageStore = messageStore()): Inb
         messageId: inbound.id, acceptedAt: new Date().toISOString(), customerText,
       }, documentStore());
     },
+    reconcileCustomerReply,
     demoteTrustForNumber: async (number, reason) => {
       if (!dbConfigured()) return;
       const rows = await supabaseSelect<{ from_role_id: string | null }>(
