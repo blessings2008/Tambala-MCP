@@ -530,7 +530,6 @@ async function verifyFollowupContact(number: string): Promise<boolean> {
   if (leadMatches.length + clientMatches.length !== 1) return false;
   if (clientMatches.length === 1) {
     const client = clientMatches[0];
-    if (client && String(client.status).toLowerCase() === 'active') return true;
     if (client && normalizePhoneFromLabel(client.whatsapp) === number) return isWhatsAppNumber(number);
   }
   const lead = leadMatches[0];
