@@ -238,7 +238,7 @@ async function reconcileCustomerReply(input: {
       patch.status = 'follow_up';
       patch.next_follow_up_at = /early next year|not in a position to make/i.test(input.text)
         ? '2027-01-05T07:00:00.000Z'
-        : /confirm next week|will confirm next week/i.test(input.text)
+        : /confirm\\s+next week|will confirm\\s+next week/i.test(input.text)
           ? addBlantyreBusinessDays(input.receivedAt, 3)
           : addBlantyreCalendarDays(input.receivedAt, 90);
       break;
