@@ -509,6 +509,10 @@ async function verifyFollowupContact(number: string): Promise<boolean> {
   );
   if (leadMatches.length + clientMatches.length !== 1) return false;
   if (clientMatches.length === 1) return true;
+  const lead = leadMatches[0];
+  if (lead && normalizePhoneFromLabel(lead.whatsapp) === number && String(lead.status).toLowerCase() !== 'new') {
+    return isWhatsAppNumber(number);
+  }
   const prior = (await messageStore().recent(1000)).some((row) =>
     row.direction === 'out' && row.audience === 'client' && row.status === 'sent' &&
     normalizePhoneFromLabel(row.number) === number,
