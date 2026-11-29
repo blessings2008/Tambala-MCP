@@ -150,7 +150,7 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
     supabaseSelect<DbRow>('leads', 'select=id,name,business_name,phone,whatsapp,email,source,status,notes,next_follow_up_at,created_at,updated_at&order=created_at.desc&limit=500'),
     supabaseSelect<DbRow>('clients', 'select=id,name,business_name,phone,whatsapp,email,location,status,notes,created_at,updated_at&order=created_at.desc&limit=500'),
     supabaseSelect<DbRow>('tasks', 'select=id,project_id,client_id,title,description,status,priority,due_at,completed_at,created_at,updated_at&order=due_at.asc.nullslast&limit=500'),
-    supabaseSelect<DbRow>('organization_messages', 'select=direction,number,audience,purpose,status,contact_label,sent_at,created_at&order=created_at.desc&limit=1000'),
+    supabaseSelect<DbRow>('organization_messages', 'select=direction,number,audience,purpose,status,contact_label,sent_at,created_at,text,reply_intent&order=created_at.desc&limit=1000'),
   ]);
   const now = Date.now();
   const activeLeads = leads.filter((row) => !isExcluded(row));
@@ -161,20 +161,26 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
   const digits = (value: unknown) => String(value ?? '').replace(/\D/g, '');
   const sentNumbers = new Set(sent.map((row) => digits(row.number)).filter(Boolean));
   const numberFor = (row: DbRow) => [row.whatsapp, row.phone].map(digits).find(Boolean) ?? null;
+  const customerNumbers = new Set([...activeLeads, ...activeClients].map(numberFor).filter((value): value is string => Boolean(value)));
+  const inbound = messages.filter((row) => row.direction === 'in' && customerNumbers.has(digits(row.number)));
   const decorateContact = (row: DbRow) => {
     const number = numberFor(row);
     const contacted = Boolean(number && sentNumbers.has(number));
     const lastMessage = contacted
       ? sent.find((message) => digits(message.number) === number)?.sent_at ?? null
       : null;
+    const lastReply = number ? inbound.find((message) => digits(message.number) === number) : null;
     return {
       id: row.id, name: row.name, business_name: row.business_name,
       phone: row.phone ?? null, whatsapp: row.whatsapp ?? null, email: row.email ?? null,
       status: row.status ?? null, source: row.source ?? null,
       next_follow_up_at: row.next_follow_up_at ?? null,
-      notes: typeof row.notes === 'string' ? row.notes.slice(0, 300) : null,
+      notes: typeof row.notes === 'string' ? row.notes.slice(-500) : null,
       has_contact_number: Boolean(number), has_successful_outreach: contacted,
       last_successful_outreach_at: lastMessage,
+      last_customer_reply: typeof lastReply?.text === 'string' ? lastReply.text.slice(0, 500) : null,
+      last_customer_reply_at: lastReply?.created_at ?? null,
+      last_customer_reply_intent: lastReply?.reply_intent ?? null,
       created_at: row.created_at ?? null,
     };
   };
@@ -216,6 +222,10 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
         next_follow_up_at: lead.next_follow_up_at,
         has_contact_number: lead.has_contact_number,
         last_successful_outreach_at: lead.last_successful_outreach_at,
+        last_customer_reply: lead.last_customer_reply,
+        last_customer_reply_at: lead.last_customer_reply_at,
+        last_customer_reply_intent: lead.last_customer_reply_intent,
+        notes: lead.notes,
       })),
       open_client_tasks: openClientTasks.slice(0, 8).map((task) => ({
         id: task.id, title: task.title, status: task.status, priority: task.priority,
@@ -244,6 +254,11 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
       recent: outbound.slice(0, 40).map((message) => ({
         purpose: message.purpose, status: message.status, contact_label: message.contact_label,
         sent_at: message.sent_at ?? null, created_at: message.created_at ?? null,
+      })),
+      recent_customer_replies: inbound.slice(0, 30).map((message) => ({
+        contact_label: message.contact_label ?? null, number: message.number,
+        text: typeof message.text === 'string' ? message.text.slice(0, 500) : null,
+        reply_intent: message.reply_intent ?? null, created_at: message.created_at ?? null,
       })),
       note: 'A contact is marked as successfully contacted only when a matching phone number has an outbound client message with status=sent. Queued, pending, failed and Founder-directed messages are not counted as sent.',
     },
