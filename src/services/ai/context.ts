@@ -176,7 +176,8 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
       status: row.status ?? null, source: row.source ?? null,
       next_follow_up_at: row.next_follow_up_at ?? null,
       notes: typeof row.notes === 'string' ? row.notes.slice(-500) : null,
-      has_contact_number: Boolean(number), has_successful_outreach: contacted,
+      has_contact_number: Boolean(number), has_whatsapp_number: Boolean(digits(row.whatsapp)),
+      has_verified_followup_destination: Boolean(digits(row.whatsapp) || contacted), has_successful_outreach: contacted,
       last_successful_outreach_at: lastMessage,
       last_customer_reply: typeof lastReply?.text === 'string' ? lastReply.text.slice(0, 500) : null,
       last_customer_reply_at: lastReply?.created_at ?? null,
@@ -200,11 +201,16 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
   const dueLeads = leadRecords.filter((lead) => {
     const due = typeof lead.next_follow_up_at === 'string' ? Date.parse(lead.next_follow_up_at) : NaN;
     return Number.isFinite(due) && due <= now;
+  }).sort((a, b) => {
+    const aVerified = a.has_verified_followup_destination ? 0 : 1;
+    const bVerified = b.has_verified_followup_destination ? 0 : 1;
+    if (aVerified !== bVerified) return aVerified - bVerified;
+    return Date.parse(String(a.next_follow_up_at)) - Date.parse(String(b.next_follow_up_at));
   });
   const dueClientTasks = openClientTasks.filter((task) => {
     const due = typeof task.due_at === 'string' ? Date.parse(task.due_at) : NaN;
     return Number.isFinite(due) && due <= now;
-  });
+  }).sort((a, b) => Date.parse(String(a.due_at)) - Date.parse(String(b.due_at)));
   const counts = (rows: DbRow[]) => rows.reduce<Record<string, number>>((result, row) => {
     const key = String(row.status ?? 'unknown');
     result[key] = (result[key] ?? 0) + 1;
@@ -221,6 +227,8 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
         phone: lead.phone, whatsapp: lead.whatsapp, status: lead.status,
         next_follow_up_at: lead.next_follow_up_at,
         has_contact_number: lead.has_contact_number,
+        has_whatsapp_number: lead.has_whatsapp_number,
+        has_verified_followup_destination: lead.has_verified_followup_destination,
         last_successful_outreach_at: lead.last_successful_outreach_at,
         last_customer_reply: lead.last_customer_reply,
         last_customer_reply_at: lead.last_customer_reply_at,
@@ -241,6 +249,7 @@ export async function getDetailedCRMContext(): Promise<DbRow> {
       by_status: counts(activeLeads),
       records: leadRecords.slice(0, 40),
       uncontacted_with_number: leadRecords.filter((lead) => lead.has_contact_number && !lead.has_successful_outreach).slice(0, 20),
+      uncontacted_with_whatsapp: leadRecords.filter((lead) => lead.has_whatsapp_number && !lead.has_successful_outreach).slice(0, 20),
     },
     clients: {
       total: clientRecords.length,
