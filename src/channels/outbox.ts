@@ -27,6 +27,8 @@ export interface OutboxDeps {
   cooldownMs?: number;
   /** CRM/WhatsApp verification required for every first-contact outreach message. */
   verifyOutreachLead?: (number: string) => Promise<string | null>;
+  /** Follow-ups are limited to existing CRM clients or leads previously contacted at this exact number. */
+  verifyFollowupContact?: (number: string) => Promise<boolean>;
   sleep?: (ms: number) => Promise<void>;
 }
 
@@ -84,6 +86,11 @@ export async function queueMessage(deps: OutboxDeps, input: QueueInput): Promise
       const verified = await deps.verifyOutreachLead(to);
       if (!verified) throw new OutboxError('First-contact outreach requires a matching CRM lead with a verified WhatsApp number.');
       verifiedContactLabel = verified;
+    }
+  }
+  if (input.purpose === 'followup' && base.audience === 'client') {
+    if (!deps.verifyFollowupContact || !(await deps.verifyFollowupContact(to))) {
+      throw new OutboxError('Follow-up requires an existing CRM client or a lead with a provider-confirmed prior message to this exact number.');
     }
   }
   const customerCopy = base.audience === 'client' ? sanitizeCustomerMessage(input.text.trim()) : input.text.trim();
