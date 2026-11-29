@@ -40,6 +40,7 @@ export function productionOutboxDeps(store: MessageStore = messageStore(), now: 
     senderLabel: (roleId) => labelForRole(roleId),
     cooldownMs: Math.max(90_000, Number(process.env.TAMBALA_WHATSAPP_COOLDOWN_MS) || 90_000),
     verifyOutreachLead,
+    verifyFollowupContact,
   };
 }
 
@@ -462,28 +463,57 @@ const whatsappCheckCache = new Map<string, { at: number; exists: boolean }>();
 /** Only a CRM lead is eligible for autonomous first contact; verify WhatsApp registration too. */
 async function verifyOutreachLead(number: string): Promise<string | null> {
   if (!dbConfigured()) return null;
-  const hit = (await contacts()).find((contact) => contact.type === 'lead' && contact.numbers.includes(number));
-  if (!hit) return null;
+  const leads = await supabaseSelect<{ name: string; business_name: string | null; whatsapp: string | null; status: string }>(
+    'leads', 'select=name,business_name,whatsapp,status&limit=2000',
+  );
+  const matches = leads.filter((lead) =>
+    String(lead.status).toLowerCase() === 'new' && normalizePhoneFromLabel(lead.whatsapp) === number,
+  );
+  if (matches.length !== 1) return null;
+  const hit = matches[0];
+  const label = String(hit.business_name || hit.name || 'Verified CRM lead');
   const cached = whatsappCheckCache.get(number);
-  if (cached && Date.now() - cached.at < 24 * 60 * 60_000) return cached.exists ? hit.name + ' (lead)' : null;
+  if (cached && Date.now() - cached.at < 24 * 60 * 60_000) return cached.exists ? label + ' (lead)' : null;
 
   let release!: () => void;
   const previous = whatsappCheckQueue;
   whatsappCheckQueue = new Promise<void>((resolve) => { release = resolve; });
   await previous;
   try {
-    // Keep a modest global gap between Evolution checks without serialising the
-    // entire sales queue for 90 seconds per prospect.
     const waitMs = Math.max(0, 15_000 - (Date.now() - lastWhatsAppCheckAt));
     if (waitMs > 0) await new Promise((resolve) => setTimeout(resolve, waitMs));
     lastWhatsAppCheckAt = Date.now();
     const exists = await isWhatsAppNumber(number);
     whatsappCheckCache.set(number, { at: Date.now(), exists });
     console.info('WhatsApp CRM verification completed', { waitMs, exists });
-    return exists ? hit.name + ' (lead)' : null;
+    return exists ? label + ' (lead)' : null;
   } finally {
     release();
   }
+}
+
+/** A follow-up can only go to an active client or a lead already contacted at this exact number. */
+async function verifyFollowupContact(number: string): Promise<boolean> {
+  if (!dbConfigured()) return false;
+  const [leads, clients] = await Promise.all([
+    supabaseSelect<{ phone: string | null; whatsapp: string | null; status: string }>('leads', 'select=phone,whatsapp,status&limit=2000'),
+    supabaseSelect<{ phone: string | null; whatsapp: string | null; status: string }>('clients', 'select=phone,whatsapp,status&limit=2000'),
+  ]);
+  const leadMatches = leads.filter((lead) =>
+    !['lost', 'won'].includes(String(lead.status).toLowerCase()) &&
+    [lead.phone, lead.whatsapp].some((value) => normalizePhoneFromLabel(value) === number),
+  );
+  const clientMatches = clients.filter((client) =>
+    String(client.status).toLowerCase() === 'active' &&
+    [client.phone, client.whatsapp].some((value) => normalizePhoneFromLabel(value) === number),
+  );
+  if (leadMatches.length + clientMatches.length !== 1) return false;
+  if (clientMatches.length === 1) return true;
+  const prior = (await messageStore().recent(1000)).some((row) =>
+    row.direction === 'out' && row.audience === 'client' && row.status === 'sent' &&
+    normalizePhoneFromLabel(row.number) === number,
+  );
+  return prior;
 }
 
 async function answerFounderKnowledgeQuestion(envelope: FounderMessageEnvelope): Promise<string> {
