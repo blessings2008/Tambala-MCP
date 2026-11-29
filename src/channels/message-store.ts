@@ -23,7 +23,7 @@ export interface MessageRow {
   signature: string | null;       // fingerprint of the ledger signature
   contact_label: string | null;   // matched lead/client name, when known
   reply_to_message_id?: string | null; // sent customer message this inbound reply is attributed to
-  reply_intent?: 'accepted' | 'interested' | 'not_interested' | 'question' | 'other' | null;
+  reply_intent?: 'accepted' | 'interested' | 'not_interested' | 'deferred' | 'question' | 'other' | null;
   created_at: string;
   sent_at: string | null;
   claimed_at?: string | null;
