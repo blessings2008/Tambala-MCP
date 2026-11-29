@@ -463,17 +463,35 @@ const whatsappCheckCache = new Map<string, { at: number; exists: boolean }>();
 /** Only a CRM lead is eligible for autonomous first contact; verify WhatsApp registration too. */
 async function verifyOutreachLead(number: string): Promise<string | null> {
   if (!dbConfigured()) return null;
-  const leads = await supabaseSelect<{ name: string; business_name: string | null; whatsapp: string | null; status: string }>(
-    'leads', 'select=name,business_name,whatsapp,status&limit=2000',
-  );
-  const matches = leads.filter((lead) =>
-    String(lead.status).toLowerCase() === 'new' && normalizePhoneFromLabel(lead.whatsapp) === number,
-  );
+  const leads = await supabaseSelect<{
+    id: string; name: string; business_name: string | null; phone: string | null;
+    whatsapp: string | null; status: string; source: string | null; notes: string | null;
+  }>('leads', 'select=id,name,business_name,phone,whatsapp,status,source,notes&limit=2000');
+  const matches = leads.filter((lead) => {
+    if (String(lead.status).toLowerCase() !== 'new') return false;
+    if (normalizePhoneFromLabel(lead.whatsapp) === number) return true;
+    // A single research-validated public phone is only a candidate. It becomes a CRM
+    // WhatsApp destination after Evolution independently confirms registration.
+    const researchValidated = /Tambala Research/i.test(String(lead.source ?? '')) &&
+      /Discovery queue ID:/i.test(String(lead.notes ?? ''));
+    return researchValidated && normalizePhoneFromLabel(lead.phone) === number;
+  });
   if (matches.length !== 1) return null;
   const hit = matches[0];
   const label = String(hit.business_name || hit.name || 'Verified CRM lead');
+  const needsPromotion = normalizePhoneFromLabel(hit.whatsapp) !== number;
+  const persistVerifiedWhatsApp = async () => {
+    if (needsPromotion) {
+      await supabaseUpdate('leads', { whatsapp: number, updated_at: new Date().toISOString() }, 'id=eq.' + encodeURIComponent(hit.id));
+      console.info('Research-validated CRM phone promoted to WhatsApp after Evolution verification.', { leadId: hit.id });
+    }
+  };
   const cached = whatsappCheckCache.get(number);
-  if (cached && Date.now() - cached.at < 24 * 60 * 60_000) return cached.exists ? label + ' (lead)' : null;
+  if (cached && Date.now() - cached.at < 24 * 60 * 60_000) {
+    if (!cached.exists) return null;
+    await persistVerifiedWhatsApp();
+    return label + ' (lead)';
+  }
 
   let release!: () => void;
   const previous = whatsappCheckQueue;
@@ -486,7 +504,9 @@ async function verifyOutreachLead(number: string): Promise<string | null> {
     const exists = await isWhatsAppNumber(number);
     whatsappCheckCache.set(number, { at: Date.now(), exists });
     console.info('WhatsApp CRM verification completed', { waitMs, exists });
-    return exists ? label + ' (lead)' : null;
+    if (!exists) return null;
+    await persistVerifiedWhatsApp();
+    return label + ' (lead)';
   } finally {
     release();
   }
