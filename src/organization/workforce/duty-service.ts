@@ -342,15 +342,21 @@ export async function dispatchReviewingDiscoveryQueue(maxCount = 5): Promise<num
       // Founder-waiting and invalid completed reviews are recoverable, not terminal.
       if (item.status === 'awaiting_founder') return false;
       if (item.status === 'completed') {
-        return Boolean(item.result?.trim() && validateDiscoveryQueueDeliverable(item.context_summary, item.result).ok);
+        const valid = Boolean(item.result?.trim() && validateDiscoveryQueueDeliverable(item.context_summary, item.result).ok);
+        if (valid) return true;
+        // Legacy generic requests caused clarification loops despite a complete context packet.
+        // Retry those once with the repaired prompt; modern failures receive a 24-hour cooldown.
+        return /^Research review for /i.test(item.request) && Boolean(item.completed_at && item.completed_at >= retryFailedBefore);
       }
       if (item.status !== 'failed') return true;
       const error = item.error ?? '';
       if (!/DECISION:\s*(?:REVISION_REQUIRED|FOUNDER_INPUT_REQUIRED)/i.test(error)) return true;
       if (!item.context_summary || !item.result) return true;
-      // Re-dispatch only when the old CEO rejection contradicts a complete report.
-      // Genuine missing evidence and non-review failures remain safely blocked.
-      return !validateDiscoveryQueueDeliverable(item.context_summary, item.result).ok;
+      const validation = validateDiscoveryQueueDeliverable(item.context_summary, item.result);
+      if (validation.ok) return false;
+      // Old requests omitted the organisation identity from the task itself. Give those
+      // legacy failures one retry immediately with the repaired prompt; then use cooldown.
+      return /^Research review for /i.test(item.request) || Boolean(item.completed_at && item.completed_at >= retryFailedBefore);
     });
     if (hasDiscoveryQueueHandoff(prospect.id, previousForSuppression, retryFailedBefore)) continue;
     const contextSummary = JSON.stringify({
