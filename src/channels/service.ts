@@ -218,6 +218,20 @@ async function reconcileCustomerReply(input: {
 }): Promise<void> {
   if (!dbConfigured()) return;
   const digits = input.number.replace(/\D/g, '');
+  // A number belonging to a client record must never be processed as a sales lead.
+  // This also protects projects that are still waiting on client-supplied material
+  // (for example, Sonke) even if the legacy client status is still `lead`.
+  const clients = await supabaseSelect<{
+    id: string; phone: string | null; whatsapp: string | null; status: string;
+  }>('clients', 'select=id,phone,whatsapp,status&limit=2000');
+  const clientMatches = clients.filter((client) =>
+    [client.phone, client.whatsapp].some((value) => String(value ?? '').replace(/\\D/g, '') === digits),
+  );
+  if (clientMatches.length > 0) {
+    if (clientMatches.length > 1) console.warn('CRM reply held: sender matches multiple client records; no prospect stage changed.', { number: maskNumber(input.number) });
+    else console.info('CRM reply routed away from sales reconciliation because sender is an existing client.', { clientId: clientMatches[0].id, status: clientMatches[0].status, intent: input.intent });
+    return;
+  }
   const leads = await supabaseSelect<{
     id: string; phone: string | null; whatsapp: string | null; status: string; notes: string | null;
   }>('leads', 'select=id,phone,whatsapp,status,notes&limit=2000');
