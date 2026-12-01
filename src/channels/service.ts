@@ -225,7 +225,7 @@ async function reconcileCustomerReply(input: {
     id: string; phone: string | null; whatsapp: string | null; status: string;
   }>('clients', 'select=id,phone,whatsapp,status&limit=2000');
   const clientMatches = clients.filter((client) =>
-    [client.phone, client.whatsapp].some((value) => String(value ?? '').replace(/\\D/g, '') === digits),
+    [client.phone, client.whatsapp].some((value) => String(value ?? '').replace(/\D/g, '') === digits),
   );
   if (clientMatches.length > 0) {
     if (clientMatches.length > 1) console.warn('CRM reply held: sender matches multiple client records; no prospect stage changed.', { number: maskNumber(input.number) });
