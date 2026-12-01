@@ -212,6 +212,88 @@ async function reconcileCustomerOutbox(outcomes: SendOutcome[]): Promise<void> {
   }
 }
 
+/** Route actionable WhatsApp requests from an existing client into Customer Relations. */
+async function routeCustomerServiceMessage(input: { number: string; text: string; message: import('./message-store.js').MessageRow }): Promise<string | null> {
+  if (!dbConfigured()) return null;
+  const digits = input.number.replace(/\D/g, '');
+  if (!digits) return null;
+  const clients = await supabaseSelect<{ id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null; status: string }>(
+    'clients', 'select=id,name,business_name,phone,whatsapp,status&limit=2000',
+  );
+  const matches = clients.filter((client) =>
+    ['active', 'lead'].includes(String(client.status).toLowerCase()) &&
+    [client.phone, client.whatsapp].some((value) => String(value ?? '').replace(/\D/g, '') === digits && String(value ?? '').replace(/\D/g, '') !== ''),
+  );
+  if (matches.length !== 1) return null;
+  const client = matches[0];
+  const text = input.text.trim();
+  // Ignore acknowledgements, greetings, automated replies, and bare media placeholders.
+  if (!text || /^\[Incoming (?:image|video|document|audio) attachment/i.test(text) ||
+      /^(?:thanks?|thank you|noted|okay|ok|alright|good morning|good afternoon|good evening|hello|hi|hey)[.!\s]*$/i.test(text) ||
+      /^(?:dear client|thank you for contacting|automated (?:reply|response)|out of office)\b/i.test(text)) return null;
+  const billing = /\b(invoice|payment|paid|receipt|refund|balance|billing|quotation|quote)\b/i.test(text);
+  const technical = /\b(error|bug|not working|does not work|doesn't work|cannot access|can't access|unable to access|down|broken|crash|login issue|technical issue|website issue|domain issue|email issue)\b/i.test(text);
+  const project = /\b(change|edit| 수정|update|revision|revise|replace|remove|add|upload|publish|correct|correction|missing|deliver|delivery|content|design|website|web page|photos?|gallery|logo|feature|request|support|help|assistance)\b/i.test(text);
+  const explicitRequest = /\b(please|could you|can you|would you|kindly|i need|we need|i want|we want|there is|there's|having|facing|experiencing|please assist|help us|help me)\b/i.test(text);
+  if (!(billing || technical || (project && explicitRequest))) return null;
+  const category = billing ? 'billing' : technical ? 'technical' : project ? 'project' : 'general';
+  const priority = /\b(urgent|urgently|asap|immediately|critical|site is down|payment failed|cannot access)\b/i.test(text) ? 'high' : 'normal';
+  const contactRows = await supabaseSelect<{ id: string; phone: string; client_id: string | null; display_name: string | null; company_name: string | null }>(
+    'customer_service_contacts', 'select=id,phone,client_id,display_name,company_name&limit=5000',
+  );
+  const contactMatches = contactRows.filter((row) => row.phone.replace(/\D/g, '') === digits);
+  if (contactMatches.length > 1) {
+    console.warn('Customer service routing held: multiple contact records match the client number.', { clientId: client.id });
+    return null;
+  }
+  let contact = contactMatches[0];
+  if (contact && contact.client_id && contact.client_id !== client.id) {
+    console.warn('Customer service routing held: contact number is linked to a different client.', { clientId: client.id, contactId: contact.id });
+    return null;
+  }
+  if (!contact) {
+    try {
+      contact = await supabaseInsert<{ id: string; phone: string; client_id: string | null; display_name: string | null; company_name: string | null }>('customer_service_contacts', {
+        phone: digits, display_name: client.name, company_name: client.business_name ?? client.name,
+        contact_type: 'client', client_id: client.id, notes: 'Created automatically from a verified existing client record and inbound WhatsApp message.',
+        last_seen_at: input.message.created_at, updated_at: input.message.created_at,
+      });
+    } catch (error) {
+      const refreshed = await supabaseSelect<{ id: string; phone: string; client_id: string | null; display_name: string | null; company_name: string | null }>(
+        'customer_service_contacts', `select=id,phone,client_id,display_name,company_name&phone=eq.${encodeURIComponent(digits)}&limit=2`,
+      );
+      if (refreshed.length !== 1 || (refreshed[0].client_id && refreshed[0].client_id !== client.id)) throw error;
+      contact = refreshed[0];
+    }
+  } else {
+    await supabaseUpdate('customer_service_contacts', { last_seen_at: input.message.created_at, updated_at: input.message.created_at }, `id=eq.${encodeURIComponent(contact.id)}`);
+  }
+  const openTickets = await supabaseSelect<{ id: string; status: string; category: string }>(
+    'customer_service_tickets', `select=id,status,category&contact_id=eq.${encodeURIComponent(contact.id)}&status=not.in.(resolved,closed)&order=last_activity_at.desc&limit=1`,
+  );
+  let ticketId = openTickets[0]?.id ?? null;
+  if (ticketId) {
+    await supabaseUpdate('customer_service_tickets', { last_activity_at: input.message.created_at, updated_at: input.message.created_at }, `id=eq.${encodeURIComponent(ticketId)}`);
+  } else {
+    const ticket = await supabaseInsert<{ id: string }>('customer_service_tickets', {
+      contact_id: contact.id,
+      subject: text.replace(/\s+/g, ' ').slice(0, 120),
+      description: text.slice(0, 4000),
+      category, priority, status: 'open', assigned_role_id: 'director-customer-relations',
+      source_channel: 'whatsapp', created_by_role_id: 'director-customer-relations',
+      last_activity_at: input.message.created_at, updated_at: input.message.created_at,
+    });
+    ticketId = ticket.id;
+  }
+  await supabaseInsert('customer_service_ticket_events', {
+    ticket_id: ticketId, event_type: 'customer_message_received', actor_role_id: 'director-customer-relations',
+    body: text.slice(0, 4000),
+    metadata: { inbound_message_id: input.message.id, provider_message_id: input.message.provider_message_id, category, priority, client_id: client.id },
+    created_at: input.message.created_at,
+  });
+  return `Customer Relations ticket ${ticketId} ${openTickets.length ? 'updated' : 'created'} and assigned to Customer Relations.`;
+}
+
 /** Meaningful replies pause the no-response sequence and move the prospect into the right CRM stage. */
 async function reconcileCustomerReply(input: {
   number: string; intent: CustomerReplyIntent; text: string; receivedAt: string; acceptanceRecorded: boolean;
@@ -860,6 +942,7 @@ export function productionInboundDeps(store: MessageStore = messageStore()): Inb
       }, documentStore());
     },
     reconcileCustomerReply,
+    routeCustomerServiceMessage,
     demoteTrustForNumber: async (number, reason) => {
       if (!dbConfigured()) return;
       const rows = await supabaseSelect<{ from_role_id: string | null }>(
