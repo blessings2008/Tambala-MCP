@@ -667,7 +667,86 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
   }
 }
 
-?? 'unknown'} / ${input.model ?? 'unknown'}`) &&
+/** Built-in duties only when there is no database: nothing can be saved, so nothing is pretended. */
+export function configStore(): DutyConfigStore | null { return dbConfigured() ? new SupabaseDutyConfigStore() : null; }
+
+async function agentUnavailable(agent: AgentName, needs: { web?: boolean; db?: boolean } = {}): Promise<string | null> {
+  const info = getAgentOperationalInfo(agent);
+  if (!info.ready) return `${info.title} has no working model configured.`;
+  const snapshot = await getOrganizationSnapshot();
+  const role = snapshot.organization.roles.find((r) => r.id === roleIdFor(agent));
+  if (!role) return `Role ${roleIdFor(agent)} does not exist in the organization.`;
+  if (role.activation !== 'active') return `${role.title} is not active. Activate the role to start their work.`;
+  if (needs.web && !process.env.TAMBALA_WEB_SEARCH_API_KEY) return 'Web research is not configured (TAMBALA_WEB_SEARCH_API_KEY).';
+  if (needs.db && !dbConfigured()) return 'The database is not configured, so there is no real data to work from.';
+  return null;
+}
+
+async function personFor(agent: AgentName): Promise<{ employeeNumber: string; title: string }> {
+  const p = getEmployeeProfiles().find((x) => x.agent === agent)!;
+  return { employeeNumber: p.employeeNumber, title: p.title };
+}
+
+const actionDeps = (): ActionExecDeps => ({
+  outbox: productionOutboxDeps(), founderNumber,
+  createDocument: (input, roleId) => createDocument(input, roleId),
+  createInvoice: (input) => createClientInvoice(input),
+});
+
+async function runActions(ctx: { agent: AgentName; roleId: string; taskId: string | null; founderApprovedFirstContact?: boolean }, actions: Action[], rejected: string[]): Promise<string> {
+  if (!actions.length && !rejected.length) return '';
+  const results = await executeActions(actionDeps(), ctx, actions);
+  await runOutbox().catch(() => undefined); // messages to the Founder go out straight away
+  if (ctx.agent !== 'security') {
+    for (const result of results.filter((item) => !item.ok)) {
+      await dispatchIncidentToIT({ source: `employee action: ${result.type}`, taskId: ctx.taskId, message: result.detail }).catch((error) => console.error('[incident] Could not record action failure:', error instanceof Error ? error.message : error));
+    }
+  }
+  return describeResults(results, rejected);
+}
+
+/**
+ * Turn execution failures into immediate IT work. The handoff is durable in the
+ * existing organization_handoffs/task-room tables; it is not a calendar duty.
+ * A short dedupe window prevents the same task/error being queued repeatedly.
+ */
+const incidentDispatchKeys = new Map<string, number>();
+let incidentDispatchRunning = false;
+
+async function dispatchIncidentToIT(input: RuntimeIncident & {
+  taskId?: string | null; sourceDutyId?: string | null;
+}): Promise<void> {
+  if (input.agent === 'security' || input.agent === 'automation') {
+    console.error('[incident] Incident-handling employee failed; suppressing recursive assignment.', {
+      agent: input.agent, source: input.source, category: input.category, message: input.message.slice(0, 300),
+    });
+    return;
+  }
+  if (isNonSecurityWorkflowBlock(input.message)) {
+    console.info('[incident] Expected business/workflow block retained on its originating task; not routed as an incident.', {
+      source: input.source, agent: input.agent ?? 'unknown', message: input.message.slice(0, 240),
+    });
+    return;
+  }
+  if (!dbConfigured()) {
+    console.error('[incident] Incident dispatch unavailable: durable database is not configured.', input.source, input.message);
+    return;
+  }
+  const message = input.message.slice(0, 180);
+  const diagnosticText = [input.source, input.agent, input.provider, input.model, message].filter(Boolean).join(' ');
+  const automationIncident = /AI provider request|provider request|openrouter|groq|tool choice|free-models-per-day|rate limit|request timed out|provider returned error|token budget|TPM/i.test(diagnosticText);
+  const incidentAgent: AgentName = automationIncident ? 'automation' : 'security';
+  const key = `${incidentAgent}|${input.source}|${input.agent ?? 'unknown'}|${input.provider ?? 'unknown'}|${input.model ?? 'unknown'}|${message.toLowerCase().replace(/\s+/g, ' ').slice(0, 240)}`;
+  const now = Date.now();
+  for (const [known, at] of incidentDispatchKeys) if (now - at > 10 * 60_000) incidentDispatchKeys.delete(known);
+  if (incidentDispatchKeys.has(key)) return;
+
+  const store = handoffStore();
+  const recent = await store.recent(new Date(now - 10 * 60_000).toISOString());
+  const duplicate = recent.some((h) =>
+    h.to_agent === incidentAgent &&
+    h.request.includes(`Source: ${input.source}`) &&
+    h.request.includes(`Agent/provider/model: ${input.agent ?? 'unknown'} / ${input.provider ?? 'unknown'} / ${input.model ?? 'unknown'}`) &&
     h.request.includes(message.slice(0, 100)) &&
     (h.status === 'queued' || h.status === 'running' || h.status === 'awaiting_founder' || h.status === 'failed' || h.status === 'completed'),
   );
