@@ -8,7 +8,7 @@ export type Purpose = 'outreach' | 'followup' | 'invoice' | 'document' | 'notify
 export type Audience = 'founder' | 'client';
 
 /** Agents allowed to write to clients and prospects. Everyone else may only message the Founder. */
-export const CLIENT_FACING_AGENTS: ReadonlySet<string> = new Set(['outreach', 'followup', 'finance', 'payments']);
+export const CLIENT_FACING_AGENTS: ReadonlySet<string> = new Set(['outreach', 'followup', 'finance', 'payments', 'customer_relations']);
 
 export const MAX_TEXT = 1500;
 export const SEND_WINDOW = { open: '07:30', close: '19:30' } as const; // office time, Monday to Saturday

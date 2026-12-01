@@ -939,6 +939,104 @@ async function handleFounderInstruction(envelope: FounderMessageEnvelope): Promi
   }
 }
 
+/** Generate a specific reply only for one unambiguous, known CRM contact. */
+async function autoRespondToCustomer(input: {
+  number: string;
+  text: string;
+  label: string | null;
+  intent: CustomerReplyIntent;
+  message: import('./message-store.js').MessageRow;
+  serviceTicket: string | null;
+}): Promise<void> {
+  if (!dbConfigured()) return;
+  const text = input.text.trim();
+  if (!text || /^\[Incoming (?:image|video|document|audio|sticker|location|contact)/i.test(text)) return;
+  // Do not reply to automated acknowledgements or obvious out-of-office messages.
+  if (/^(?:thanks? for reaching out|thank you for reaching out|thanks? for contacting|thank you for contacting|dear client|automated (?:reply|response)|out of office)\b/i.test(text) ||
+      /how can we assist you with your (?:enquiry|inquiry)|how may we assist you/i.test(text)) return;
+
+  const digits = input.number.replace(/\D/g, '');
+  if (!digits) return;
+  const blocked = await messageStore().blockedNumbers();
+  if (blocked.has(digits)) return;
+
+  const [clients, leads] = await Promise.all([
+    supabaseSelect<{ id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null; status: string }>(
+      'clients', 'select=id,name,business_name,phone,whatsapp,status&limit=2000',
+    ),
+    supabaseSelect<{ id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null; status: string; do_not_contact: boolean | null }>(
+      'leads', 'select=id,name,business_name,phone,whatsapp,status,do_not_contact&limit=2000',
+    ),
+  ]);
+  const clientMatches = clients.filter((row) =>
+    ['active', 'lead'].includes(String(row.status).toLowerCase()) &&
+    [row.phone, row.whatsapp].some((value) => normalizePhoneFromLabel(value) === digits),
+  );
+  const leadMatches = leads.filter((row) =>
+    !['lost', 'won'].includes(String(row.status).toLowerCase()) &&
+    row.do_not_contact !== true &&
+    [row.phone, row.whatsapp].some((value) => normalizePhoneFromLabel(value) === digits),
+  );
+  // Ambiguous or unregistered senders are logged, but never receive autonomous replies.
+  if (clientMatches.length + leadMatches.length !== 1) return;
+
+  const known = clientMatches[0] ?? leadMatches[0];
+  const businessName = String(known.business_name || known.name || input.label || 'the customer');
+  const recent = (await messageStore().recent(250))
+    .filter((row) => row.number?.replace(/\D/g, '') === digits && row.created_at >= new Date(Date.now() - 30 * 86_400_000).toISOString())
+    .slice(0, 12)
+    .reverse()
+    .map((row) => `${row.direction === 'in' ? 'Customer' : 'Tambala'}: ${row.text.slice(0, 1200)}`)
+    .join('\n');
+  const companyContext = await getCompactCompanyContext().catch(() => null);
+  const prompt = [
+    'You are the WhatsApp customer-relations representative for Tambala Technologies, a Malawian IT and digital-solutions company.',
+    'Write the next message in this exact customer conversation. It must directly address the latest customer message and use the prior conversation so the customer never has to repeat information.',
+    'Be warm, professional, natural and specific. Do not use a generic greeting or canned acknowledgement when a real answer is possible.',
+    'Use only facts supported by the conversation or verified company context. Never invent prices, timelines, availability, technical fixes, approvals, completed work, guarantees or commitments.',
+    'If the answer is not known, say briefly what needs checking and ask at most one useful clarifying question. Do not claim that a human has been notified unless the provided ticket context confirms routing.',
+    'Keep the reply concise, usually 10–35 words, and NEVER exceed 60 words. Output only the customer-facing message, with no labels, analysis, quotation marks or markdown.',
+    'If the latest message is only an automated acknowledgement, out-of-office message, or contains nothing requiring a response, output exactly NO_REPLY.',
+    `Verified customer: ${businessName}`,
+    `Reply intent classification: ${input.intent}`,
+    `Customer Relations routing: ${input.serviceTicket ? 'An actionable existing-client request has been logged and assigned to Customer Relations. You may briefly confirm it has been passed to the team, without exposing internal IDs.' : 'No Customer Relations ticket was created. Do not claim one exists.'}`,
+    `Verified company context: ${JSON.stringify(companyContext).slice(0, 7000)}`,
+    `Conversation history:\n${recent}`,
+    `Latest customer message:\n${text}`,
+  ].join('\n\n');
+
+  const generated = await askTambalaAI(
+    'orchestrator',
+    prompt,
+    { communicationType: 'WhatsApp automatic customer reply', sender: businessName, recipient: 'Customer', messageId: input.message.id, companyContext },
+  );
+  let reply = generated.trim().replace(/^["'`]+|["'`]+$/g, '');
+  if (!reply || /^NO_REPLY\b/i.test(reply)) return;
+  const words = reply.split(/\s+/).filter(Boolean);
+  if (words.length > 60) reply = words.slice(0, 60).join(' ').replace(/[,:;—-]+$/, '') + '…';
+  if (reply.split(/\s+/).filter(Boolean).length > 60) throw new Error('Automatic reply exceeded the 60-word safety limit.');
+
+  const queued = await queueWhatsApp({
+    to: digits,
+    text: reply,
+    purpose: 'reply',
+    roleId: 'director-customer-relations',
+    agent: 'customer_relations',
+    contactLabel: businessName,
+  });
+  if (queued.status === 'queued') {
+    const outcomes = await runOutbox();
+    const outcome = outcomes.find((row) => row.id === queued.id);
+    console.info('Contextual WhatsApp auto-reply queued.', {
+      messageId: queued.id,
+      status: outcome?.status ?? 'queued_for_next_outbox_cycle',
+      wordCount: reply.split(/\s+/).filter(Boolean).length,
+    });
+  } else {
+    console.warn('Contextual WhatsApp auto-reply was not queued.', { messageId: queued.id, status: queued.status, reason: queued.reason });
+  }
+}
+
 export function productionInboundDeps(store: MessageStore = messageStore()): InboundDeps {
   return {
     store, now: () => new Date(), founderNumber,
@@ -959,6 +1057,7 @@ export function productionInboundDeps(store: MessageStore = messageStore()): Inb
     },
     reconcileCustomerReply,
     routeCustomerServiceMessage,
+    autoRespond: autoRespondToCustomer,
     demoteTrustForNumber: async (number, reason) => {
       if (!dbConfigured()) return;
       const rows = await supabaseSelect<{ from_role_id: string | null }>(
