@@ -24,6 +24,8 @@ export interface InboundDeps {
   reconcileCustomerReply?: (input: { number: string; intent: CustomerReplyIntent; text: string; receivedAt: string; acceptanceRecorded: boolean }) => Promise<void>;
   /** Create or update a Customer Relations ticket for actionable messages from known clients. */
   routeCustomerServiceMessage?: (input: { number: string; text: string; message: MessageRow }) => Promise<string | null>;
+  /** Generate and queue a contextual reply for a verified CRM contact. */
+  autoRespond?: (input: { number: string; text: string; label: string | null; intent: CustomerReplyIntent; message: MessageRow; serviceTicket: string | null }) => Promise<void>;
   runtimeControl?: {
     get: () => Promise<{ paused: boolean; reason: string | null }>;
     set: (paused: boolean, reason: string | null) => Promise<void>;
@@ -230,6 +232,8 @@ export async function handleEvolutionWebhook(deps: InboundDeps, payload: unknown
     }
     await deps.reconcileCustomerReply?.({ number, intent, text, receivedAt: received.created_at, acceptanceRecorded })
       .catch((error) => console.error('Customer reply CRM reconciliation failed:', error instanceof Error ? error.message : error));
+    await deps.autoRespond?.({ number, text, label: label ?? pushName, intent, message: received, serviceTicket })
+      .catch((error) => console.error('Automatic customer reply failed:', error instanceof Error ? error.message : error));
     const attribution = attributedTo
       ? ` Linked to outbound message ${attributedTo.id} (employee ${attributedTo.from_role_id ?? 'unavailable'}).`
       : ' No matching sent customer message was found in the last 90 days.';
