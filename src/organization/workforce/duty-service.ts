@@ -427,14 +427,18 @@ async function queueApprovedProspectForSales(prospect: DiscoveryQueueRow, leadId
   if (previous.length) return false;
 
   const leads = await supabaseSelect<Row>('leads',
-    `select=id,name,business_name,phone,whatsapp,status,notes&id=eq.${encodeURIComponent(leadId)}&limit=1`,
+    `select=id,name,business_name,phone,whatsapp,status,notes,source&id=eq.${encodeURIComponent(leadId)}&limit=1`,
   );
   const lead = leads[0];
   if (!lead || String(lead.status ?? '').toLowerCase() !== 'new') return false;
-  // This workflow is WhatsApp-only. A general phone number is not enough:
-  // require a separately recorded CRM WhatsApp destination and verify it against
-  // one unambiguous public number. Multi-number source fields stay safely on hold.
-  const rawWhatsApp = typeof lead.whatsapp === 'string' ? lead.whatsapp.trim() : '';
+  // Existing CRM WhatsApp destinations take priority. A newly promoted Research
+  // prospect may use its single official public phone as a candidate destination;
+  // the outbox independently verifies WhatsApp registration before any send.
+  const registeredDestination = typeof lead.whatsapp === 'string' ? lead.whatsapp.trim() : '';
+  const researchValidatedPhone = /Tambala Research/i.test(String(lead.source ?? '')) &&
+    /Discovery queue ID:/i.test(String(lead.notes ?? '')) &&
+    typeof lead.phone === 'string' ? lead.phone.trim() : '';
+  const rawWhatsApp = registeredDestination || researchValidatedPhone;
   if (!rawWhatsApp) return false;
   const phone = normalizePhoneFromLabel(rawWhatsApp);
   const publishedPhone = normalizePhoneFromLabel(prospect.public_phone);
