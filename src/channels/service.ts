@@ -266,7 +266,11 @@ async function routeCustomerServiceMessage(input: { number: string; text: string
       contact = refreshed[0];
     }
   } else {
-    await supabaseUpdate('customer_service_contacts', { last_seen_at: input.message.created_at, updated_at: input.message.created_at }, `id=eq.${encodeURIComponent(contact.id)}`);
+    await supabaseUpdate('customer_service_contacts', {
+      client_id: client.id, contact_type: 'client', display_name: contact.display_name ?? client.name,
+      company_name: contact.company_name ?? client.business_name ?? client.name,
+      last_seen_at: input.message.created_at, updated_at: input.message.created_at,
+    }, `id=eq.${encodeURIComponent(contact.id)}`);
   }
   const openTickets = await supabaseSelect<{ id: string; status: string; category: string }>(
     'customer_service_tickets', `select=id,status,category&contact_id=eq.${encodeURIComponent(contact.id)}&status=not.in.(resolved,closed)&order=last_activity_at.desc&limit=1`,
