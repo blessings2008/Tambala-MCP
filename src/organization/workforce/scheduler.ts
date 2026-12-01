@@ -19,7 +19,7 @@ export async function runScheduledQueueMaintenance(deps: ScheduledQueueMaintenan
   runDuties: runDutiesOnce,
 }) {
   const recoveredReviews = await deps.dispatchReviewing(5);
-  const newClaims = await deps.dispatchNew(Math.max(0, 5 - recoveredReviews));
+  const newClaims = await deps.dispatchNew(Math.max(0, 3 - recoveredReviews));
   const promotionApprovals = await deps.dispatchApprovals();
   const planStepsQueued = await (deps.reconcilePlans?.() ?? Promise.resolve(0));
   const cycle = await deps.runDuties({ skipDiscoveryQueue: true });
