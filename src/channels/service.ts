@@ -328,6 +328,18 @@ async function reconcileCustomerReply(input: {
   const lead = matches[0];
   const patch: Record<string, unknown> = { updated_at: input.receivedAt };
   const note = '[CRM reply ' + input.receivedAt + '] ' + input.intent + ': ' + input.text.slice(0, 500);
+  const automatedAcknowledgement =
+    /^(?:thanks for reaching out to us|thank you for reaching out|thanks for contacting us|thank you for contacting us)[.!]?/i.test(input.text.trim()) &&
+    /how can we assist you with your (?:enquiry|inquiry)|how may we assist you/i.test(input.text);
+  if (automatedAcknowledgement) {
+    // Generic business auto-replies are logged, but are not buying intent and
+    // must not promote the lead or accelerate its follow-up schedule.
+    const autoNote = '[CRM auto-response ' + input.receivedAt + '] Generic acknowledgement; no sales-stage change: ' + input.text.slice(0, 500);
+    patch.notes = String(lead.notes ?? '') + (lead.notes ? '\n\n' : '') + autoNote;
+    await supabaseUpdate('leads', patch, 'id=eq.' + encodeURIComponent(lead.id));
+    console.info('Generic CRM auto-response logged without changing sales stage.', { leadId: lead.id });
+    return;
+  }
   patch.notes = String(lead.notes ?? '') + (lead.notes ? '\n\n' : '') + note;
   switch (input.intent) {
     case 'not_interested':
