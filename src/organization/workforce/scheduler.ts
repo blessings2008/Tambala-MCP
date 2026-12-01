@@ -10,7 +10,7 @@ export interface ScheduledQueueMaintenanceDeps {
   reconcilePlans?: () => Promise<number>;
 }
 
-/** Keep recovery and intake within the five-handoff worker budget in every scheduler mode. */
+/** Qualify stored Research records before running the normal scheduled duties. */
 export async function runScheduledQueueMaintenance(deps: ScheduledQueueMaintenanceDeps = {
   dispatchNew: dispatchNewDiscoveryQueue,
   dispatchReviewing: dispatchReviewingDiscoveryQueue,
