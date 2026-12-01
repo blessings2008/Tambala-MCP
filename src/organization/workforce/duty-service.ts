@@ -1,5 +1,5 @@
 import { supabaseInsert, supabaseSelect, supabaseUpdate } from '../../lib/supabase.js';
-import { extractDiscoveryRecommendation, fetchAllPages, hasDiscoveryQueueHandoff, isResearchDailyQuotaExhausted, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority } from './discovery-queue-utils.js';
+import { routeDiscoveryRecommendation, discoveryCrmPromotionAuthority } from './discovery-queue-utils.js';
 import { getBusinessSummary, getDetailedCRMContext, getVerifiedCompanyContext } from '../../services/ai/context.js';
 import { askTambalaAI, askTambalaAIWithWebResearch, getAgentOperationalInfo } from '../../services/ai.js';
 import { getOrganizationSnapshot } from '../service.js';
@@ -199,21 +199,6 @@ type DiscoveryQueueRow = {
 };
 
 let discoveryQueueDispatchRunning = false;
-async function researchQuotaCoolingDown(): Promise<boolean> {
-  if (!dbConfigured()) return false;
-  try {
-    const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const failures = await supabaseSelect<{ to_agent: string; status: string; error: string | null; created_at: string; completed_at: string | null }>(
-      'organization_handoffs',
-      `select=to_agent,status,error,created_at,completed_at&to_agent=eq.research&status=eq.failed&completed_at=gte.${encodeURIComponent(since)}&order=completed_at.desc&limit=50`,
-    );
-    return isResearchDailyQuotaExhausted(failures);
-  } catch (error) {
-    console.error('Research quota circuit-breaker check failed; pausing discovery dispatch safely:', error instanceof Error ? error.message : error);
-    return true;
-  }
-}
-
 
 /**
  * Claim newly researched prospects and create one durable Research review room per record.
@@ -221,181 +206,42 @@ async function researchQuotaCoolingDown(): Promise<boolean> {
  * scheduler instances cannot claim the same record. If handoff creation fails,
  * claims are released back to new for the next five-minute pass.
  */
+/**
+ * Claim new queue records for deterministic qualification. Research has already
+ * supplied the source-backed record; do not send it back through an AI review loop.
+ */
 export async function dispatchNewDiscoveryQueue(maxCount = 5): Promise<number> {
   if (!dbConfigured() || discoveryQueueDispatchRunning || maxCount <= 0) return 0;
-  if (await researchQuotaCoolingDown()) {
-    console.warn('Discovery queue dispatch paused: Research free-model daily quota exhausted; preserving queued prospects without paid fallback.');
-    return 0;
-  }
   discoveryQueueDispatchRunning = true;
-  let claimed: DiscoveryQueueRow[] = [];
   try {
     const pending = await supabaseSelect<DiscoveryQueueRow>(
       'lead_discovery_queue',
-      `select=id,organisation_name,website,sector,service_fit,reason_for_fit,decision_maker_name,decision_maker_title,public_email,public_phone,source_urls,research_date,verification_status,processing_status,first_contact_message&processing_status=eq.new&order=created_at.asc&limit=${Math.min(5, Math.floor(maxCount))}`,
+      `select=id,organisation_name,website,sector,service_fit,reason_for_fit,decision_maker_name,decision_maker_title,public_email,public_phone,source_urls,research_date,verification_status,processing_status,first_contact_message,crm_lead_id,research_notes&processing_status=eq.new&order=created_at.asc&limit=${Math.min(5, Math.floor(maxCount))}`,
     );
-    if (!pending.length) return 0;
-
+    let claimed = 0;
     for (const prospect of pending) {
       try {
-        const updated = await supabaseUpdate<DiscoveryQueueRow>(
+        await supabaseUpdate(
           'lead_discovery_queue',
           { processing_status: 'reviewing', updated_at: new Date().toISOString() },
           `id=eq.${encodeURIComponent(prospect.id)}&processing_status=eq.new`,
         );
-        claimed.push(updated);
+        claimed++;
       } catch (error) {
         if (error instanceof Error && /returned no record/.test(error.message)) continue;
         throw error;
       }
     }
-    if (!claimed.length) return 0;
-
-    const dispatched = new Set<string>();
-    try {
-      for (const prospect of claimed) {
-        const contextSummary = JSON.stringify({
-          source: 'public.lead_discovery_queue',
-          instruction: 'Research is complete. Use only this supplied record; do not repeat web research.',
-          prospect: {
-            id: prospect.id,
-            organisation_name: prospect.organisation_name,
-            website: prospect.website,
-            sector: prospect.sector,
-            service_fit: prospect.service_fit,
-            reason_for_fit: prospect.reason_for_fit?.slice(0, 800) ?? null,
-            decision_maker_name: prospect.decision_maker_name,
-            decision_maker_title: prospect.decision_maker_title,
-            public_email: prospect.public_email,
-            public_phone: prospect.public_phone,
-            source_urls: Array.isArray(prospect.source_urls) ? prospect.source_urls.filter((value): value is string => typeof value === 'string').slice(0, 8) : [],
-            verification_status: prospect.verification_status,
-          },
-        });
-
-        await queueHandoff(handoffStore(), {
-          fromRoleId: 'ceo',
-          toAgent: 'research',
-          sourceDutyId: 'lead-discovery-queue-watcher',
-          request: [
-            `Research review for ${prospect.organisation_name}. Queue record ID: ${prospect.id}. The full source-backed prospect packet follows in the context section. Use that packet; do not ask for the organisation name or queue ID again.`,
-            'Return the exact organisation name and queue ID under headings: Published Services Evidence (official statements only); Potential Tambala Fit (potential, not confirmed need); Direct Need Evidence (sourced current need only, else none found); Public Organisational Contact Evidence; Verification Gaps; Recommendation. QUALIFY only when credible evidence supports fit to an active Tambala service and a public organisational email or phone is verified. Never claim buying intent without direct evidence.',
-            'A decision-maker is optional; do not downgrade for a missing name. If contact evidence is insufficient, INVESTIGATE and state the exact check. Never invent details or contact the prospect.',
-            `Queue record ID: ${prospect.id}.`,
-          ].join(' '),
-          contextSummary,
-          sign: signWork,
-        });
-        dispatched.add(prospect.id);
-      }
-      console.log('Discovery queue Research handoffs created:', JSON.stringify({
-        count: dispatched.size,
-        ids: [...dispatched],
-      }));
-      return dispatched.size;
-    } catch (error) {
-      for (const prospect of claimed.filter((row) => !dispatched.has(row.id))) {
-        await supabaseUpdate(
-          'lead_discovery_queue',
-          { processing_status: 'new', updated_at: new Date().toISOString() },
-          `id=eq.${encodeURIComponent(prospect.id)}&processing_status=eq.reviewing`,
-        ).catch((releaseError) => console.error(
-          'Could not release discovery queue claim:',
-          prospect.id,
-          releaseError instanceof Error ? releaseError.message : releaseError,
-        ));
-      }
-      throw error;
-    }
+    if (claimed) console.log('Discovery queue records claimed for deterministic qualification:', claimed);
+    return claimed;
   } finally {
     discoveryQueueDispatchRunning = false;
   }
 }
 
-/**
- * Re-review records already left in "reviewing" by the earlier Sales-owned
- * workflow. A separate source duty ID makes this one-shot and idempotent:
- * each record is sent to Research at most once by this recovery pass.
- */
-export async function dispatchReviewingDiscoveryQueue(maxCount = 5): Promise<number> {
-  if (!dbConfigured() || maxCount <= 0) return 0;
-  if (await researchQuotaCoolingDown()) {
-    console.warn('Discovery recovery paused: Research free-model daily quota exhausted; existing queue records are preserved.');
-    return 0;
-  }
-  const [pending, previous] = await Promise.all([
-    fetchAllPages((offset, limit) => supabaseSelect<DiscoveryQueueRow>(
-      'lead_discovery_queue',
-      `select=id,organisation_name,website,sector,service_fit,reason_for_fit,decision_maker_name,decision_maker_title,public_email,public_phone,source_urls,research_date,verification_status,processing_status,first_contact_message,crm_lead_id&processing_status=eq.reviewing&order=created_at.asc&offset=${offset}&limit=${limit}`,
-    )),
-    supabaseSelect<{ request: string; status: string; created_at: string; completed_at: string | null; error: string | null; result: string | null; context_summary: string | null }>(
-      'organization_handoffs',
-      'select=request,status,created_at,completed_at,error,result,context_summary&source_duty_id=in.(lead-discovery-queue-watcher,lead-discovery-queue-research-review)&limit=5000',
-    ),
-  ]);
-  let dispatched = 0;
-  for (const prospect of pending) {
-    if (dispatched >= Math.min(5, Math.floor(maxCount))) break;
-    const marker = 'Queue record ID: ' + prospect.id + '.';
-    const retryFailedBefore = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-    const previousForSuppression = previous.filter((item) => {
-      // Founder-waiting and invalid completed reviews are recoverable, not terminal.
-      if (item.status === 'awaiting_founder') return false;
-      if (item.status === 'completed') {
-        const valid = Boolean(item.result?.trim() && validateDiscoveryQueueDeliverable(item.context_summary, item.result).ok);
-        if (valid) return true;
-        // Legacy generic requests caused clarification loops despite a complete context packet.
-        // Retry those once with the repaired prompt; modern failures receive a 24-hour cooldown.
-        return /^Research review for /i.test(item.request) && Boolean(item.completed_at && item.completed_at >= retryFailedBefore);
-      }
-      if (item.status !== 'failed') return true;
-      const error = item.error ?? '';
-      if (!/DECISION:\s*(?:REVISION_REQUIRED|FOUNDER_INPUT_REQUIRED)/i.test(error)) return true;
-      if (!item.context_summary || !item.result) return true;
-      const validation = validateDiscoveryQueueDeliverable(item.context_summary, item.result);
-      if (validation.ok) return false;
-      // Old requests omitted the organisation identity from the task itself. Give those
-      // legacy failures one retry immediately with the repaired prompt; then use cooldown.
-      return /^Research review for /i.test(item.request) && Boolean(item.completed_at && item.completed_at >= retryFailedBefore);
-    });
-    if (hasDiscoveryQueueHandoff(prospect.id, previousForSuppression, retryFailedBefore)) continue;
-    const contextSummary = JSON.stringify({
-      source: 'public.lead_discovery_queue',
-      instruction: 'Recovery review of an existing queue record. Use only the supplied evidence; no new web discovery while the engine is paused.',
-      prospect: {
-        id: prospect.id,
-        organisation_name: prospect.organisation_name,
-        website: prospect.website,
-        sector: prospect.sector,
-        service_fit: prospect.service_fit,
-        reason_for_fit: prospect.reason_for_fit?.slice(0, 800) ?? null,
-        decision_maker_name: prospect.decision_maker_name,
-        decision_maker_title: prospect.decision_maker_title,
-        public_email: prospect.public_email,
-        public_phone: prospect.public_phone,
-        source_urls: Array.isArray(prospect.source_urls) ? prospect.source_urls.filter((value): value is string => typeof value === 'string').slice(0, 8) : [],
-        verification_status: prospect.verification_status,
-        processing_status: prospect.processing_status,
-        crm_lead_id: prospect.crm_lead_id ?? null,
-      },
-    });
-    await queueHandoff(handoffStore(), {
-      fromRoleId: 'ceo',
-      toAgent: 'research',
-      sourceDutyId: 'lead-discovery-queue-research-review',
-      request: [
-        `Research review for ${prospect.organisation_name}. Queue record ID: ${prospect.id}. This is an existing queue record left in reviewing. Use only the supplied source packet; do not ask for the organisation name or queue ID again, run broad discovery, or contact the organisation.`,
-        'Return the exact organisation name and queue ID under headings: Published Services Evidence (official statements only); Potential Tambala Fit (potential, not confirmed need); Direct Need Evidence (sourced current need only, else none found); Public Organisational Contact Evidence; Verification Gaps; Recommendation. QUALIFY only when credible evidence supports fit to an active Tambala service and a public organisational email or phone is verified. Never claim buying intent without direct evidence.',
-        'A decision-maker is optional. Do not invent facts or upgrade partial verification. State the exact missing evidence.',
-        marker,
-      ].join(' '),
-      contextSummary,
-      sign: signWork,
-    });
-    dispatched++;
-  }
-  if (dispatched) console.log('Discovery queue recovery handoffs sent to Research:', dispatched);
-  return dispatched;
+/** Existing queue rows are qualified from their stored evidence; no repeated AI handoff is required. */
+export async function dispatchReviewingDiscoveryQueue(_maxCount = 5): Promise<number> {
+  return 0;
 }
 
 let discoveryApprovalDispatchRunning = false;
@@ -621,6 +467,81 @@ registerApprovalHook('lead_discovery_queue', applyDiscoveryCrmApproval);
  * Convert deterministically validated Research QUALIFY decisions into low-risk CEO approvals.
  * CRM registration and verified first-contact dispatch are autonomous under the organisation's standing policy.
  */
+function buildStoredDiscoveryReview(prospect: DiscoveryQueueRow): {
+  contextSummary: string;
+  deliverable: string;
+  recommendation: 'QUALIFY' | 'INVESTIGATE' | 'REJECT';
+  gaps: string[];
+} {
+  const sources = Array.isArray(prospect.source_urls)
+    ? prospect.source_urls.filter((value): value is string => typeof value === 'string' && /^https?:\/\//i.test(value))
+    : [];
+  const serviceFit = Array.isArray(prospect.service_fit)
+    ? prospect.service_fit.filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    : [];
+  const rawPhoneParts = typeof prospect.public_phone === 'string'
+    ? prospect.public_phone.split(/[;,/]/).map((value) => value.trim()).filter(Boolean)
+    : [];
+  const singlePhone = rawPhoneParts.length === 1 ? normalizePhoneFromLabel(rawPhoneParts[0]) : null;
+  const reason = prospect.reason_for_fit?.trim() ?? '';
+  const excludedSector = /\b(education|school|university|college|healthcare|hospital|clinic|pharma|pharmaceutical)\b/i.test(prospect.sector ?? '');
+  const gaps: string[] = [];
+  if (!reason) gaps.push('No evidence-based research rationale is stored.');
+  if (!sources.length) gaps.push('No usable source URL is stored.');
+  if (!serviceFit.length) gaps.push('No Tambala service fit is recorded.');
+  if (prospect.verification_status !== 'verified') gaps.push('The prospect is not fully verified.');
+  if (!singlePhone) gaps.push('A single unambiguous public WhatsApp number is not recorded.');
+  if (excludedSector) gaps.push('The sector is excluded by Tambala prospecting rules.');
+  const recommendation: 'QUALIFY' | 'INVESTIGATE' | 'REJECT' =
+    excludedSector ? 'REJECT' : gaps.length === 0 ? 'QUALIFY' : 'INVESTIGATE';
+  const email = prospect.public_email?.trim() || '';
+  const phone = prospect.public_phone?.trim() || '';
+  const serviceNames = serviceFit.map((value) => value.replace(/[_-]+/g, ' '));
+  const identity = {
+    id: prospect.id,
+    organisation_name: prospect.organisation_name,
+    website: prospect.website,
+    sector: prospect.sector,
+    service_fit: serviceFit,
+    reason_for_fit: reason || null,
+    decision_maker_name: prospect.decision_maker_name,
+    decision_maker_title: prospect.decision_maker_title,
+    public_email: prospect.public_email,
+    public_phone: prospect.public_phone,
+    source_urls: sources,
+    verification_status: prospect.verification_status,
+  };
+  const contextSummary = JSON.stringify({
+    source: 'public.lead_discovery_queue',
+    instruction: 'Deterministic qualification of stored Research output. This is not evidence of buying intent.',
+    prospect: identity,
+  });
+  const contactEvidence = [
+    `Public email: ${email || 'None supplied'}`,
+    `Public phone: ${phone || 'None supplied'}`,
+    `Source: ${sources[0] ?? 'No source URL supplied'}`,
+  ].join('\n');
+  const deliverable = [
+    `Organisation Name: ${prospect.organisation_name}`,
+    `Queue Record ID: ${prospect.id}`,
+    'Service-Fit Evidence:',
+    reason ? `Stored Research summary of the organisation's published activity: ${reason}` : 'No source-backed activity summary was stored.',
+    `Source URLs: ${sources.join(' | ') || 'None supplied'}`,
+    'Potential Tambala Fit:',
+    serviceNames.length
+      ? `Potential Tambala services recorded by Research: ${serviceNames.join(', ')}. This is a possible service fit, not a confirmed customer need.`
+      : 'No Tambala service fit is recorded.',
+    'Direct Need Evidence:',
+    'No direct buying need is documented in the stored Research record. No buying intent is inferred.',
+    'Public Organisational Contact Evidence:',
+    contactEvidence,
+    'Verification Gaps:',
+    gaps.length ? gaps.join('; ') : 'No record-completeness gaps identified. Direct buying need remains unconfirmed.',
+    `Recommendation: ${recommendation}`,
+  ].join('\n');
+  return { contextSummary, deliverable, recommendation, gaps };
+}
+
 export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
   if (!dbConfigured() || discoveryApprovalDispatchRunning) return 0;
   discoveryApprovalDispatchRunning = true;
@@ -711,47 +632,90 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
               resolved_at: new Date().toISOString(),
               resolution_note: `Cancelled by CEO because the latest validated Research outcome is ${route.outcome}; no CRM promotion or customer contact is authorised.`,
             },
-            `id=eq.${encodeURIComponent(existingApproval.id)}&status=eq.pending&action_type=eq.crm_lead_promotion`,
-          );
-        }
-        const prefix = `Research outcome: ${route.outcome}`;
-        if (
-          prospect.processing_status !== route.processingStatus ||
-          !prospect.research_notes?.startsWith(prefix)
-        ) {
-          const note = `${prefix}\n${route.reason}\n\n${handoff.result.slice(0, 3200)}`;
-          await supabaseUpdate(
-            'lead_discovery_queue',
-            { processing_status: route.processingStatus, research_notes: note, updated_at: new Date().toISOString() },
-            `id=eq.${encodeURIComponent(prospect.id)}`,
-          );
-        }
-        continue;
-      }
+            `id=eq.${encexport async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
+  if (!dbConfigured() || discoveryApprovalDispatchRunning) return 0;
+  discoveryApprovalDispatchRunning = true;
+  try {
+    const [prospects, approvals] = await Promise.all([
+      supabaseSelect<DiscoveryQueueRow>(
+        'lead_discovery_queue',
+        'select=id,organisation_name,website,sector,service_fit,reason_for_fit,decision_maker_name,decision_maker_title,public_email,public_phone,source_urls,research_date,verification_status,processing_status,first_contact_message,crm_lead_id,research_notes&processing_status=in.(reviewing,qualified)&order=created_at.asc&limit=100',
+      ),
+      supabaseSelect<ApprovalRow>(
+        'organization_approval_requests',
+        'select=id,action_type,summary,requested_by_role_id,required_authority,status,risk_level,resolution_note,resolved_by_role_id,task_id,content,subject_type,subject_id,created_at,resolved_at&subject_type=eq.lead_discovery_queue&order=created_at.desc&limit=500',
+      ),
+    ]);
 
-      if (existingApproval?.status === 'approved') {
-        await applyDiscoveryCrmApproval(existingApproval, 'approved', existingApproval.resolution_note ?? '');
-        continue;
-      }
-      if (existingApproval?.status === 'pending') {
-        // Approval details are immutable during resolution. Close the Founder request,
-        // then create a separate CEO-authorised record for this validated internal action.
+    let created = 0;
+    for (const prospect of prospects) {
+      const existingApproval = approvals.find((item) =>
+        item.action_type === 'crm_lead_promotion' && item.subject_id === prospect.id,
+      );
+      if (
+        prospect.processing_status === 'reviewing' &&
+        prospect.research_notes?.startsWith('Research outcome: INVESTIGATE') &&
+        !existingApproval
+      ) continue;
+
+      const cancelPendingPromotion = async (reason: string) => {
+        if (existingApproval?.status !== 'pending') return;
         await supabaseUpdate(
           'organization_approval_requests',
           {
             status: 'cancelled',
             resolved_by_role_id: 'ceo',
             resolved_at: new Date().toISOString(),
-            resolution_note: 'Superseded by a separate CEO-authorised internal CRM approval after deterministic Research validation. No customer contact was authorised.',
+            resolution_note: `Cancelled by CEO after deterministic Research validation: ${reason} No CRM promotion or customer contact was authorised.`,
           },
           `id=eq.${encodeURIComponent(existingApproval.id)}&status=eq.pending&action_type=eq.crm_lead_promotion`,
         );
+      };
+
+      const storedReview = buildStoredDiscoveryReview(prospect);
+      const validation = validateDiscoveryQueueDeliverable(storedReview.contextSummary, storedReview.deliverable);
+      const recommendation = validation.ok ? storedReview.recommendation : 'INVESTIGATE';
+      const route = routeDiscoveryRecommendation(
+        recommendation,
+        prospect.verification_status,
+        prospect.service_fit.length,
+        prospect.public_phone,
+      );
+
+      if (!validation.ok || !route || route.outcome !== 'QUALIFY') {
+        const outcome = route?.outcome ?? 'INVESTIGATE';
+        const reason = !validation.ok ? validation.reason : storedReview.gaps.join('; ') || route?.reason || 'The stored research record is incomplete.';
+        await cancelPendingPromotion(reason);
+        const prefix = `Research outcome: ${outcome}`;
+        if (prospect.processing_status !== (route?.processingStatus ?? 'reviewing') || !prospect.research_notes?.startsWith(prefix)) {
+          await supabaseUpdate(
+            'lead_discovery_queue',
+            {
+              processing_status: route?.processingStatus ?? 'reviewing',
+              research_notes: `${prefix}\n${reason}\n\n${storedReview.deliverable.slice(0, 3200)}`,
+              updated_at: new Date().toISOString(),
+            },
+            `id=eq.${encodeURIComponent(prospect.id)}`,
+          );
+        }
+        continue;
+      }
+
+      const promotionAuthority = discoveryCrmPromotionAuthority(route, validation.ok);
+      if (!promotionAuthority) continue;
+
+      if (existingApproval?.status === 'approved') {
+        await applyDiscoveryCrmApproval(existingApproval, 'approved', existingApproval.resolution_note ?? '');
+        continue;
+      }
+      if (existingApproval?.status === 'pending') {
+        await cancelPendingPromotion('Superseded by a separate CEO-authorised internal CRM approval after deterministic evidence validation.');
       }
       if (existingApproval?.status === 'rejected') {
         await applyDiscoveryCrmApproval(existingApproval, 'rejected', existingApproval.resolution_note ?? '');
         continue;
       }
-      // A previously cancelled request may be recreated only after a fresh, valid QUALIFY report.
+
       const approvalId = await createApprovalRequest({
         actionType: 'crm_lead_promotion',
         summary: `Add ${prospect.organisation_name} to the CRM as a qualified prospect`,
@@ -759,7 +723,13 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
         requiredAuthority: promotionAuthority,
         riskLevel: 'low',
         taskId: null,
-        content: JSON.stringify({ queueId: prospect.id, organisationName: prospect.organisation_name, website: prospect.website, email: prospect.public_email, phone: prospect.public_phone }),
+        content: JSON.stringify({
+          queueId: prospect.id,
+          organisationName: prospect.organisation_name,
+          website: prospect.website,
+          email: prospect.public_email,
+          phone: prospect.public_phone,
+        }),
         subjectType: 'lead_discovery_queue',
         subjectId: prospect.id,
       });
@@ -767,98 +737,27 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
       await decideApproval({
         id: approvalId,
         decision: 'approved',
-        note: 'CEO-approved internal CRM registration after deterministic Research validation. This does not authorise WhatsApp delivery.',
+        note: 'CEO-approved internal CRM registration after deterministic validation of the stored source-backed Research record. This does not itself authorise customer contact.',
         deciderRoleId: 'ceo',
       });
       created++;
+      await supabaseUpdate(
+        'lead_discovery_queue',
+        {
+          research_notes: `Research outcome: QUALIFY\nStored evidence passed deterministic checks. ${storedReview.deliverable.slice(0, 2800)}`,
+          updated_at: new Date().toISOString(),
+        },
+        `id=eq.${encodeURIComponent(prospect.id)}`,
+      );
     }
-    if (created) console.log('Discovery CRM promotions approved by CEO:', created);
+    if (created) console.log('Qualified prospects registered in CRM by deterministic CEO review:', created);
     return created;
   } finally {
     discoveryApprovalDispatchRunning = false;
   }
 }
 
-/** Built-in duties only when there is no database: nothing can be saved, so nothing is pretended. */
-export function configStore(): DutyConfigStore | null { return dbConfigured() ? new SupabaseDutyConfigStore() : null; }
-
-async function agentUnavailable(agent: AgentName, needs: { web?: boolean; db?: boolean } = {}): Promise<string | null> {
-  const info = getAgentOperationalInfo(agent);
-  if (!info.ready) return `${info.title} has no working model configured.`;
-  const snapshot = await getOrganizationSnapshot();
-  const role = snapshot.organization.roles.find((r) => r.id === roleIdFor(agent));
-  if (!role) return `Role ${roleIdFor(agent)} does not exist in the organization.`;
-  if (role.activation !== 'active') return `${role.title} is not active. Activate the role to start their work.`;
-  if (needs.web && !process.env.TAMBALA_WEB_SEARCH_API_KEY) return 'Web research is not configured (TAMBALA_WEB_SEARCH_API_KEY).';
-  if (needs.db && !dbConfigured()) return 'The database is not configured, so there is no real data to work from.';
-  return null;
-}
-
-async function personFor(agent: AgentName): Promise<{ employeeNumber: string; title: string }> {
-  const p = getEmployeeProfiles().find((x) => x.agent === agent)!;
-  return { employeeNumber: p.employeeNumber, title: p.title };
-}
-
-const actionDeps = (): ActionExecDeps => ({
-  outbox: productionOutboxDeps(), founderNumber,
-  createDocument: (input, roleId) => createDocument(input, roleId),
-  createInvoice: (input) => createClientInvoice(input),
-});
-
-async function runActions(ctx: { agent: AgentName; roleId: string; taskId: string | null; founderApprovedFirstContact?: boolean }, actions: Action[], rejected: string[]): Promise<string> {
-  if (!actions.length && !rejected.length) return '';
-  const results = await executeActions(actionDeps(), ctx, actions);
-  await runOutbox().catch(() => undefined); // messages to the Founder go out straight away
-  if (ctx.agent !== 'security') {
-    for (const result of results.filter((item) => !item.ok)) {
-      await dispatchIncidentToIT({ source: `employee action: ${result.type}`, taskId: ctx.taskId, message: result.detail }).catch((error) => console.error('[incident] Could not record action failure:', error instanceof Error ? error.message : error));
-    }
-  }
-  return describeResults(results, rejected);
-}
-
-/**
- * Turn execution failures into immediate IT work. The handoff is durable in the
- * existing organization_handoffs/task-room tables; it is not a calendar duty.
- * A short dedupe window prevents the same task/error being queued repeatedly.
- */
-const incidentDispatchKeys = new Map<string, number>();
-let incidentDispatchRunning = false;
-
-async function dispatchIncidentToIT(input: RuntimeIncident & {
-  taskId?: string | null; sourceDutyId?: string | null;
-}): Promise<void> {
-  if (input.agent === 'security' || input.agent === 'automation') {
-    console.error('[incident] Incident-handling employee failed; suppressing recursive assignment.', {
-      agent: input.agent, source: input.source, category: input.category, message: input.message.slice(0, 300),
-    });
-    return;
-  }
-  if (isNonSecurityWorkflowBlock(input.message)) {
-    console.info('[incident] Expected business/workflow block retained on its originating task; not routed as an incident.', {
-      source: input.source, agent: input.agent ?? 'unknown', message: input.message.slice(0, 240),
-    });
-    return;
-  }
-  if (!dbConfigured()) {
-    console.error('[incident] Incident dispatch unavailable: durable database is not configured.', input.source, input.message);
-    return;
-  }
-  const message = input.message.slice(0, 180);
-  const diagnosticText = [input.source, input.agent, input.provider, input.model, message].filter(Boolean).join(' ');
-  const automationIncident = /AI provider request|provider request|openrouter|groq|tool choice|free-models-per-day|rate limit|request timed out|provider returned error|token budget|TPM/i.test(diagnosticText);
-  const incidentAgent: AgentName = automationIncident ? 'automation' : 'security';
-  const key = `${incidentAgent}|${input.source}|${input.agent ?? 'unknown'}|${input.provider ?? 'unknown'}|${input.model ?? 'unknown'}|${message.toLowerCase().replace(/\s+/g, ' ').slice(0, 240)}`;
-  const now = Date.now();
-  for (const [known, at] of incidentDispatchKeys) if (now - at > 10 * 60_000) incidentDispatchKeys.delete(known);
-  if (incidentDispatchKeys.has(key)) return;
-
-  const store = handoffStore();
-  const recent = await store.recent(new Date(now - 10 * 60_000).toISOString());
-  const duplicate = recent.some((h) =>
-    h.to_agent === incidentAgent &&
-    h.request.includes(`Source: ${input.source}`) &&
-    h.request.includes(`Agent/provider/model: ${input.agent ?? 'unknown'} / ${input.provider ?? 'unknown'} / ${input.model ?? 'unknown'}`) &&
+?? 'unknown'} / ${input.model ?? 'unknown'}`) &&
     h.request.includes(message.slice(0, 100)) &&
     (h.status === 'queued' || h.status === 'running' || h.status === 'awaiting_founder' || h.status === 'failed' || h.status === 'completed'),
   );
