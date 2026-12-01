@@ -233,7 +233,7 @@ async function routeCustomerServiceMessage(input: { number: string; text: string
       /^(?:dear client|thank you for contacting|automated (?:reply|response)|out of office)\b/i.test(text)) return null;
   const billing = /\b(please send (?:the )?invoice|need (?:an? )?(?:invoice|receipt)|missing invoice|payment failed|payment issue|billing issue|wrong amount|refund|unable to pay|how (?:do|can) (?:i|we) pay)\b/i.test(text);
   const technical = /\b(error|bug|not working|does not work|doesn't work|cannot access|can't access|unable to access|down|broken|crash|login issue|technical issue|website issue|domain issue|email issue)\b/i.test(text);
-  const project = /\b(change|edit| 수정|update|revision|revise|replace|remove|add|upload|publish|correct|correction|missing|deliver|delivery|content|design|website|web page|photos?|gallery|logo|feature|request|support|help|assistance)\b/i.test(text);
+  const project = /\b(change|edit|update|revision|revise|replace|remove|add|upload|publish|correct|correction|missing|deliver|delivery|content|design|website|web page|photos?|gallery|logo|feature|request|support|help|assistance)\b/i.test(text);
   const explicitRequest = /\b(please|could you|can you|would you|kindly|i need|we need|i want|we want|there is|there's|having|facing|experiencing|please assist|help us|help me)\b/i.test(text);
   if (!(billing || technical || (project && explicitRequest))) return null;
   const category = billing ? 'billing' : technical ? 'technical' : project ? 'project' : 'general';
