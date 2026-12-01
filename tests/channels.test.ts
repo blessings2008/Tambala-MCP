@@ -6,7 +6,7 @@ import { CLIENT_FACING_AGENTS, decide, sendWindowOpen, validateText, OPT_OUT_PAT
 import { connectionState, EvolutionError, evolutionConfigured, findMessages, isWhatsAppNumber, sendDocument, sendText } from '../src/channels/evolution.ts';
 import { InMemoryMessageStore } from '../src/channels/message-store.ts';
 import { onApprovalDecided, OutboxError, processOutbox, queueMessage, sanitizeCustomerMessage, type OutboxDeps } from '../src/channels/outbox.ts';
-import { classifyCustomerReply, handleEvolutionWebhook, messageText, senderNumber, type InboundDeps } from '../src/channels/inbound.ts';
+import { classifyCustomerReply, handleEvolutionWebhook, messageText, quotedProviderMessageId, senderNumber, type InboundDeps } from '../src/channels/inbound.ts';
 
 const at = (iso: string) => new Date(iso);
 const MON_10AM = '2026-11-09T08:00:00Z';   // 10:00 office time, Monday
@@ -432,6 +432,50 @@ function inboundHarness(extra: Partial<InboundDeps> = {}) {
   return { deps, store, replies, told, decisions };
 }
 const evt = (jid: string, text: string, id = 'MSG1', extra: any = {}) => ({ event: 'messages.upsert', instance: 'tambala main', data: { key: { remoteJid: jid, fromMe: false, id }, pushName: 'Chikondi', message: { conversation: text }, ...extra } });
+
+test('inbound: quoted WhatsApp context exposes the exact provider message ID', () => {
+  assert.equal(quotedProviderMessageId({ extendedTextMessage: { text: 'reply', contextInfo: { stanzaId: 'WA-ORIGINAL-1' } } }), 'WA-ORIGINAL-1');
+  assert.equal(quotedProviderMessageId({ ephemeralMessage: { message: { imageMessage: { caption: 'reply', contextInfo: { stanzaId: 'WA-IMAGE-2' } } } } }), 'WA-IMAGE-2');
+  assert.equal(quotedProviderMessageId({ conversation: 'plain message' }), null);
+});
+
+test('inbound: actionable existing-client replies are passed to Customer Relations', async () => {
+  const h = inboundHarness();
+  const routed: string[] = [];
+  h.deps.routeCustomerServiceMessage = async ({ number, text, message }) => {
+    routed.push(`${number}:${text}:${message.id}`);
+    return 'Customer Relations ticket T-100 created and assigned to Customer Relations.';
+  };
+  const result = await handleEvolutionWebhook(h.deps, evt('265888123456@s.whatsapp.net', 'Please update the website gallery.', 'CLIENT-REQ-1'));
+  assert.equal(result.forwarded, 1);
+  assert.equal(routed.length, 1);
+  assert.match(routed[0], /^265888123456:Please update the website gallery:/);
+  assert.match(h.told.at(-1)!, /Customer Relations ticket T-100 created/);
+});
+
+test('inbound: exact quoted provider ID wins over a newer message to the same number', async () => {
+  const h = inboundHarness();
+  const older = await h.store.add({
+    direction: 'out', number: '265888123456', audience: 'client', purpose: 'followup',
+    from_role_id: 'director-sales-business-development', text: 'Original proposal details.',
+    document_id: null, approval_id: null, status: 'sent', reason: null, provider_message_id: 'WA-OLD-1',
+    attempts: 1, task_id: null, signature: null, contact_label: 'Lakeview Lodge', created_at: MON_10AM, sent_at: MON_10AM,
+  });
+  await h.store.add({
+    direction: 'out', number: '265888123456', audience: 'client', purpose: 'followup',
+    from_role_id: 'director-sales-business-development', text: 'Newer reminder.',
+    document_id: null, approval_id: null, status: 'sent', reason: null, provider_message_id: 'WA-NEW-2',
+    attempts: 1, task_id: null, signature: null, contact_label: 'Lakeview Lodge', created_at: '2026-11-10T08:00:00Z', sent_at: '2026-11-10T08:00:00Z',
+  });
+  const payload = {
+    event: 'messages.upsert', instance: 'tambala main',
+    data: { key: { remoteJid: '265888123456@s.whatsapp.net', fromMe: false, id: 'REPLY-1' }, pushName: 'Chikondi',
+      message: { extendedTextMessage: { text: 'Could you explain the original proposal?', contextInfo: { stanzaId: 'WA-OLD-1' } } } },
+  };
+  await handleEvolutionWebhook(h.deps, payload);
+  const inbound = (await h.store.recent(1))[0];
+  assert.equal(inbound.reply_to_message_id, older.id);
+});
 
 test('inbound: customer replies are stored, matched to the CRM and forwarded to the Founder', async () => {
   const h = inboundHarness();
