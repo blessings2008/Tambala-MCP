@@ -22,6 +22,8 @@ export interface InboundDeps {
   recordQuotationAcceptance?: (outbound: MessageRow, inbound: MessageRow, customerText: string) => Promise<boolean>;
   /** Keep CRM stage and next-contact date aligned with meaningful customer replies. */
   reconcileCustomerReply?: (input: { number: string; intent: CustomerReplyIntent; text: string; receivedAt: string; acceptanceRecorded: boolean }) => Promise<void>;
+  /** Create or update a Customer Relations ticket for actionable messages from known clients. */
+  routeCustomerServiceMessage?: (input: { number: string; text: string; message: MessageRow }) => Promise<string | null>;
   runtimeControl?: {
     get: () => Promise<{ paused: boolean; reason: string | null }>;
     set: (paused: boolean, reason: string | null) => Promise<void>;
@@ -45,6 +47,26 @@ export interface FounderMessageEnvelope {
 export interface InboundSummary { stored: number; duplicates: number; optOuts: number; founderCommands: number; routedToOrganization: number; forwarded: number; unresolved: number; ignored: number }
 
 interface RawMessage { key?: { remoteJid?: unknown; remoteJidAlt?: unknown; fromMe?: unknown; id?: unknown; participant?: unknown }; pushName?: unknown; message?: Record<string, unknown>; senderPn?: unknown }
+
+/** Extract WhatsApp's quoted-message stanza ID when the sender explicitly replied to a message. */
+export function quotedProviderMessageId(message: Record<string, unknown> | undefined): string | null {
+  if (!message) return null;
+  let current = message;
+  for (let depth = 0; depth < 4; depth += 1) {
+    const contextContainers = [current.extendedTextMessage, current.imageMessage, current.videoMessage, current.documentMessage, current.audioMessage, current.buttonsResponseMessage, current.listResponseMessage, current.templateButtonReplyMessage];
+    for (const value of contextContainers) {
+      if (!value || typeof value !== 'object') continue;
+      const context = (value as Record<string, unknown>).contextInfo;
+      if (!context || typeof context !== 'object') continue;
+      const stanzaId = (context as Record<string, unknown>).stanzaId;
+      if (typeof stanzaId === 'string' && stanzaId.trim()) return stanzaId.trim();
+    }
+    const wrapper = ['ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'documentWithCaptionMessage'].map((key) => current[key] as { message?: Record<string, unknown> } | undefined).find((item) => item?.message);
+    if (!wrapper?.message) break;
+    current = wrapper.message;
+  }
+  return null;
+}
 
 export function messageText(message: Record<string, unknown> | undefined, depth = 0): string {
   if (!message || depth > 3) return '';
@@ -185,13 +207,22 @@ export async function handleEvolutionWebhook(deps: InboundDeps, payload: unknown
 
     const intent = classifyCustomerReply(text);
     const received = receivedMessage;
+    const quotedProviderId = quotedProviderMessageId(m.message);
     const since = new Date(deps.now().getTime() - 90 * 86_400_000).toISOString();
-    let attributedTo: MessageRow | null = null;
-    if (intent === 'accepted') attributedTo = await deps.store.latestSentTo(number, since, true);
+    let attributedTo: MessageRow | null = quotedProviderId
+      ? await deps.store.outboundByProviderId(quotedProviderId).catch(() => null)
+      : null;
+    // Exact quoted-message context wins; only fall back when it is absent or unknown.
+    if (!attributedTo && intent === 'accepted') attributedTo = await deps.store.latestSentTo(number, since, true);
     if (!attributedTo) attributedTo = await deps.store.latestSentTo(number, since);
     if (received?.direction === 'in' && received.number === number) {
       await deps.store.update(received.id, { reply_to_message_id: attributedTo?.id ?? null, reply_intent: intent });
     }
+    const serviceTicket = await deps.routeCustomerServiceMessage?.({ number, text, message: received })
+      .catch((error) => {
+        console.error('Customer service routing failed:', error instanceof Error ? error.message : error);
+        return null;
+      }) ?? null;
     let acceptanceRecorded = false;
     if (intent === 'accepted' && attributedTo?.document_id && deps.recordQuotationAcceptance) {
       acceptanceRecorded = await deps.recordQuotationAcceptance(attributedTo, received, text).catch(() => false);
@@ -204,7 +235,7 @@ export async function handleEvolutionWebhook(deps: InboundDeps, payload: unknown
     const acceptance = intent === 'accepted'
       ? (acceptanceRecorded ? ' Explicit quotation acceptance recorded.' : ' Acceptance wording received, but no matching sent quotation could be verified; no quote was marked accepted.')
       : '';
-    await deps.tellFounder(`Reply from ${label ?? pushName ?? maskNumber(number)} [${intent.replace('_', ' ')}]:\n"${text.slice(0, 400)}"${attribution}${acceptance}`).catch(() => undefined);
+    await deps.tellFounder(`Reply from ${label ?? pushName ?? maskNumber(number)} [${intent.replace('_', ' ')}]:\n"${text.slice(0, 400)}"${attribution}${acceptance}${serviceTicket ? ' ' + serviceTicket : ''}`).catch(() => undefined);
     summary.forwarded += 1;
   }
   return summary;
