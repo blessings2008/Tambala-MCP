@@ -378,7 +378,7 @@ export async function dispatchReviewingDiscoveryQueue(maxCount = 5): Promise<num
       toAgent: 'research',
       sourceDutyId: 'lead-discovery-queue-research-review',
       request: [
-        'Central Research & Intelligence: re-assess this existing queue record left in reviewing. Use only the supplied record and listed source URLs; do not run broad discovery or contact the organisation.',
+        `Research review for ${prospect.organisation_name}. Queue record ID: ${prospect.id}. This is an existing queue record left in reviewing. Use only the supplied source packet; do not ask for the organisation name or queue ID again, run broad discovery, or contact the organisation.`,
         'Return the exact organisation name and queue ID under headings: Published Services Evidence (official statements only); Potential Tambala Fit (potential, not confirmed need); Direct Need Evidence (sourced current need only, else none found); Public Organisational Contact Evidence; Verification Gaps; Recommendation. QUALIFY only when credible evidence supports fit to an active Tambala service and a public organisational email or phone is verified. Never claim buying intent without direct evidence.',
         'A decision-maker is optional. Do not invent facts or upgrade partial verification. State the exact missing evidence.',
         marker,
