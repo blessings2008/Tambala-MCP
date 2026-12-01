@@ -278,7 +278,7 @@ export async function dispatchNewDiscoveryQueue(maxCount = 5): Promise<number> {
           toAgent: 'research',
           sourceDutyId: 'lead-discovery-queue-watcher',
           request: [
-            'Central Research & Intelligence: review this existing lead_discovery_queue record. Use only the supplied record and source URLs; do not repeat discovery or contact the organisation.',
+            `Research review for ${prospect.organisation_name}. Queue record ID: ${prospect.id}. The full source-backed prospect packet follows in the context section. Use that packet; do not ask for the organisation name or queue ID again.`,
             'Return the exact organisation name and queue ID under headings: Published Services Evidence (official statements only); Potential Tambala Fit (potential, not confirmed need); Direct Need Evidence (sourced current need only, else none found); Public Organisational Contact Evidence; Verification Gaps; Recommendation. QUALIFY only when credible evidence supports fit to an active Tambala service and a public organisational email or phone is verified. Never claim buying intent without direct evidence.',
             'A decision-maker is optional; do not downgrade for a missing name. If contact evidence is insufficient, INVESTIGATE and state the exact check. Never invent details or contact the prospect.',
             `Queue record ID: ${prospect.id}.`,
@@ -339,9 +339,11 @@ export async function dispatchReviewingDiscoveryQueue(maxCount = 5): Promise<num
     const marker = 'Queue record ID: ' + prospect.id + '.';
     const retryFailedBefore = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const previousForSuppression = previous.filter((item) => {
-      // Legacy Founder-waiting reviews are not a valid terminal state after CEO autonomy was enabled.
-      // Re-dispatch them through the current CEO-led review path instead of stranding the queue forever.
+      // Founder-waiting and invalid completed reviews are recoverable, not terminal.
       if (item.status === 'awaiting_founder') return false;
+      if (item.status === 'completed') {
+        return Boolean(item.result?.trim() && validateDiscoveryQueueDeliverable(item.context_summary, item.result).ok);
+      }
       if (item.status !== 'failed') return true;
       const error = item.error ?? '';
       if (!/DECISION:\s*(?:REVISION_REQUIRED|FOUNDER_INPUT_REQUIRED)/i.test(error)) return true;
