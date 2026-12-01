@@ -272,12 +272,12 @@ async function routeCustomerServiceMessage(input: { number: string; text: string
       last_seen_at: input.message.created_at, updated_at: input.message.created_at,
     }, `id=eq.${encodeURIComponent(contact.id)}`);
   }
-  const openTickets = await supabaseSelect<{ id: string; status: string; category: string }>(
-    'customer_service_tickets', `select=id,status,category&contact_id=eq.${encodeURIComponent(contact.id)}&status=not.in.(resolved,closed)&order=last_activity_at.desc&limit=1`,
+  const openTickets = await supabaseSelect<{ id: string; status: string; category: string; priority: string }>(
+    'customer_service_tickets', `select=id,status,category,priority&contact_id=eq.${encodeURIComponent(contact.id)}&category=eq.${encodeURIComponent(category)}&status=not.in.(resolved,closed)&order=last_activity_at.desc&limit=1`,
   );
   let ticketId = openTickets[0]?.id ?? null;
   if (ticketId) {
-    await supabaseUpdate('customer_service_tickets', { last_activity_at: input.message.created_at, updated_at: input.message.created_at }, `id=eq.${encodeURIComponent(ticketId)}`);
+    await supabaseUpdate('customer_service_tickets', { priority: priority === 'high' ? 'high' : openTickets[0].priority, last_activity_at: input.message.created_at, updated_at: input.message.created_at }, `id=eq.${encodeURIComponent(ticketId)}`);
   } else {
     const ticket = await supabaseInsert<{ id: string }>('customer_service_tickets', {
       contact_id: contact.id,
