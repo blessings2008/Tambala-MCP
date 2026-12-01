@@ -549,7 +549,7 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
     const [prospects, approvals] = await Promise.all([
       supabaseSelect<DiscoveryQueueRow>(
         'lead_discovery_queue',
-        'select=id,organisation_name,website,sector,service_fit,reason_for_fit,decision_maker_name,decision_maker_title,public_email,public_phone,source_urls,research_date,verification_status,processing_status,first_contact_message,crm_lead_id,research_notes&processing_status=in.(reviewing,qualified)&order=created_at.asc&limit=100',
+        'select=id,organisation_name,website,sector,service_fit,reason_for_fit,decision_maker_name,decision_maker_title,public_email,public_phone,source_urls,research_date,verification_status,processing_status,first_contact_message,crm_lead_id,research_notes&processing_status=in.(reviewing,qualified)&order=created_at.asc&limit=3',
       ),
       supabaseSelect<ApprovalRow>(
         'organization_approval_requests',
@@ -923,11 +923,11 @@ export async function runDutiesOnce(opts: { dutyId?: string; force?: boolean; ha
   try {
     const outcomes = opts.handoffsOnly ? [] : await runDueDuties(productionDeps(), opts);
     if (!opts.skipDiscoveryQueue) {
-      const recovered = await dispatchReviewingDiscoveryQueue(5);
-      await dispatchNewDiscoveryQueue(Math.max(0, 5 - recovered));
+      const recovered = await dispatchReviewingDiscoveryQueue(3);
+      await dispatchNewDiscoveryQueue(Math.max(0, 3 - recovered));
+      try { await dispatchQualifiedDiscoveryApprovals(); }
+      catch (error) { console.error('Qualified discovery approvals could not be processed:', error instanceof Error ? error.message : error); }
     }
-    try { await dispatchQualifiedDiscoveryApprovals(); }
-    catch (error) { console.error('Qualified discovery approvals could not be processed:', error instanceof Error ? error.message : error); }
     try { await dispatchPromotedProspectsToSales(); }
     catch (error) { console.error('Promoted-prospect dispatch failed; existing handoffs will still be processed:', error); }
     const handoffs = await processHandoffs(productionHandoffDeps());
