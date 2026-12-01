@@ -212,6 +212,7 @@ export async function handleEvolutionWebhook(deps: InboundDeps, payload: unknown
     let attributedTo: MessageRow | null = quotedProviderId
       ? await deps.store.outboundByProviderId(quotedProviderId).catch(() => null)
       : null;
+    if (attributedTo && attributedTo.number?.replace(/\D/g, '') !== number.replace(/\D/g, '')) attributedTo = null;
     // Exact quoted-message context wins; only fall back when it is absent or unknown.
     if (!attributedTo && intent === 'accepted') attributedTo = await deps.store.latestSentTo(number, since, true);
     if (!attributedTo) attributedTo = await deps.store.latestSentTo(number, since);
