@@ -541,13 +541,25 @@ async function applyDiscoveryCrmApproval(approval: ApprovalRow, decision: 'appro
   }
 
   const [leadRows, clientRows] = await Promise.all([
-    supabaseSelect<Row>('leads', 'select=id,name,business_name&limit=5000'),
+    supabaseSelect<Row>('leads', 'select=id,name,business_name,do_not_contact&limit=5000'),
     supabaseSelect<Row>('clients', 'select=id,name,business_name&limit=5000'),
   ]);
   const target = normaliseDiscoveryName(prospect.organisation_name);
   const existingLead = leadRows.find((lead) =>
     [lead.name, lead.business_name].some((value) => typeof value === 'string' && normaliseDiscoveryName(value) === target),
   );
+  if (existingLead && typeof existingLead.id === 'string' && existingLead.do_not_contact === true) {
+    await supabaseUpdate(
+      'lead_discovery_queue',
+      {
+        processing_status: 'rejected',
+        research_notes: 'Excluded from CRM and Sales: the matching CRM record is marked do_not_contact=true. Do not rediscover, promote, or contact unless the Founder reverses the blacklist.',
+        updated_at: new Date().toISOString(),
+      },
+      `id=eq.${encodeURIComponent(queueId)}`,
+    );
+    return;
+  }
   if (existingLead && typeof existingLead.id === 'string') {
     await supabaseUpdate(
       'lead_discovery_queue',
