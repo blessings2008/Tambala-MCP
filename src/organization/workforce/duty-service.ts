@@ -258,7 +258,7 @@ async function queueApprovedProspectForSales(prospect: DiscoveryQueueRow, leadId
   if (approvedProspectDispatching.has(leadId)) return false;
   const active = await supabaseSelect<{ id: string }>(
     'organization_handoffs',
-    'select=id&source_duty_id=eq.approved-prospect-first-contact&status=in.(queued,running,awaiting_founder)&limit=1',
+    `select=id&source_duty_id=eq.approved-prospect-first-contact&status=in.(queued,running,awaiting_founder)&request=ilike.${encodeURIComponent(`*CRM lead ID: ${leadId}.*`)}&limit=1`,
   );
   if (active.length) return false;
   approvedProspectDispatching.add(leadId);
@@ -546,10 +546,10 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
   if (!dbConfigured() || discoveryApprovalDispatchRunning) return 0;
   discoveryApprovalDispatchRunning = true;
   try {
-    const [prospects, approvals] = await Promise.all([
+    const [allReviewCandidates, approvals] = await Promise.all([
       supabaseSelect<DiscoveryQueueRow>(
         'lead_discovery_queue',
-        'select=id,organisation_name,website,sector,service_fit,reason_for_fit,decision_maker_name,decision_maker_title,public_email,public_phone,source_urls,research_date,verification_status,processing_status,first_contact_message,crm_lead_id,research_notes&processing_status=in.(reviewing,qualified)&order=created_at.asc&limit=3',
+        'select=id,organisation_name,website,sector,service_fit,reason_for_fit,decision_maker_name,decision_maker_title,public_email,public_phone,source_urls,research_date,verification_status,processing_status,first_contact_message,crm_lead_id,research_notes&processing_status=in.(reviewing,qualified)&order=created_at.asc&limit=500',
       ),
       supabaseSelect<ApprovalRow>(
         'organization_approval_requests',
@@ -558,6 +558,12 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
     ]);
 
     let created = 0;
+    // Old INVESTIGATE records are intentionally held for better evidence. Do not
+    // let the oldest held records occupy the first three slots forever and starve
+    // newer, complete prospects from deterministic qualification.
+    const prospects = allReviewCandidates
+      .filter((item) => !item.research_notes?.startsWith('Research outcome: INVESTIGATE'))
+      .slice(0, 3);
     for (const prospect of prospects) {
       const existingApproval = approvals.find((item) =>
         item.action_type === 'crm_lead_promotion' && item.subject_id === prospect.id,
