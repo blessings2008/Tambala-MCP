@@ -356,7 +356,7 @@ export async function dispatchReviewingDiscoveryQueue(maxCount = 5): Promise<num
       if (validation.ok) return false;
       // Old requests omitted the organisation identity from the task itself. Give those
       // legacy failures one retry immediately with the repaired prompt; then use cooldown.
-      return /^Research review for /i.test(item.request) || Boolean(item.completed_at && item.completed_at >= retryFailedBefore);
+      return /^Research review for /i.test(item.request) && Boolean(item.completed_at && item.completed_at >= retryFailedBefore);
     });
     if (hasDiscoveryQueueHandoff(prospect.id, previousForSuppression, retryFailedBefore)) continue;
     const contextSummary = JSON.stringify({
