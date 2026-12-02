@@ -28,11 +28,10 @@ export function isSingleMalawiMobile(value: string | null | undefined): boolean 
 export function isValidFirstContactDraft(value: string | null | undefined): boolean {
   if (typeof value !== 'string') return false;
   const draft = value.trim();
-  const words = draft ? draft.split(/\\s+/).filter(Boolean).length : 0;
-  const hasPlaceholder = /\\[[^\\]]+\\]|\\b(?:insert name|company name|lorem ipsum)\\b/i.test(draft);
-  return draft.length >= 30 && words <= 60 && /\\?\\s*$/.test(draft) && !hasPlaceholder;
+  const words = draft ? draft.split(/\s+/).filter(Boolean).length : 0;
+  const hasPlaceholder = /\[[^\]]+\]|\b(?:insert name|company name|lorem ipsum)\b/i.test(draft);
+  return draft.length >= 30 && words <= 60 && /\?\s*$/.test(draft) && !hasPlaceholder;
 }
-
 
 export interface DiscoveryOutcomeRoute {
   outcome: 'QUALIFY' | 'INVESTIGATE' | 'REJECT';
