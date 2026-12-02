@@ -9,7 +9,7 @@ import { actionHelp, parseActions, type Action } from './actions.js';
 import { splitBlocks } from './blocks.js';
 import { roleIdFor } from './profiles.js';
 import { isPermanentAgentFailure } from './retry-policy.js';
-import { extractDiscoveryRecommendation, isFalseMissingDeliverableReview, isResearchDailyQuotaExhausted } from './discovery-queue-utils.js';
+import { extractDiscoveryRecommendation, isFalseMissingDeliverableReview, isResearchDailyQuotaExhausted, isValidFirstContactDraft } from './discovery-queue-utils.js';
 
 export const MAX_HANDOFFS_PER_DUTY = 2;
 export const MAX_HANDOFF_ATTEMPTS = 5;
@@ -373,10 +373,7 @@ function approvedFirstContactMessage(contextSummary: string | null, _target: { p
     const root = JSON.parse(contextSummary) as Record<string, unknown>;
     const prospect = root.prospect && typeof root.prospect === 'object' ? root.prospect as Record<string, unknown> : {};
     const prepared = typeof prospect.first_contact_message === 'string' ? prospect.first_contact_message.trim() : '';
-    const words = prepared ? prepared.split(/\s+/).filter(Boolean).length : 0;
-    const hasPlaceholder = /\[[^\]]+\]|\b(?:insert name|company name|lorem ipsum)\b/i.test(prepared);
-    if (prepared.length >= 30 && words <= 60 && /\?\s*$/.test(prepared) && !hasPlaceholder) return prepared;
-    return null;
+    return isValidFirstContactDraft(prepared) ? prepared : null;
   } catch {
     return null;
   }
