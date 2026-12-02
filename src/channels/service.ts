@@ -951,9 +951,12 @@ async function autoRespondToCustomer(input: {
   if (!dbConfigured()) return;
   const text = input.text.trim();
   if (!text || /^\[Incoming (?:image|video|document|audio|sticker|location|contact)/i.test(text)) return;
-  // Do not reply to automated acknowledgements or obvious out-of-office messages.
+  // Silence is the right response to automated messages, polite closures and soft declines.
   if (/^(?:thanks? for reaching out|thank you for reaching out|thanks? for contacting|thank you for contacting|dear client|automated (?:reply|response)|out of office)\b/i.test(text) ||
       /how can we assist you with your (?:enquiry|inquiry)|how may we assist you/i.test(text)) return;
+  if (input.intent === 'not_interested' || input.intent === 'deferred') return;
+  if (/^(?:thanks?|thank you|many thanks|noted|okay|ok|alright|sure|surely|understood|well noted|we will contact you|we'll contact you|we shall contact you|we will reach out|we'll reach out|we shall reach out)(?:[.! ,].*)?$/i.test(text) ||
+      /\b(?:if|when) (?:the )?need arises?[,]? we(?:'ll| will| shall) (?:contact|reach out)|we already have (?:a |our )?(?:corporate office|team|provider|agency) handling|we(?:'ll| will| shall) contact you if (?:the )?need arises?\b/i.test(text)) return;
 
   const digits = input.number.replace(/\D/g, '');
   if (!digits) return;
@@ -991,12 +994,14 @@ async function autoRespondToCustomer(input: {
   const companyContext = await getCompactCompanyContext().catch(() => null);
   const prompt = [
     'You are the WhatsApp customer-relations representative for Tambala Technologies, a Malawian IT and digital-solutions company.',
-    'Write the next message in this exact customer conversation. It must directly address the latest customer message and use the prior conversation so the customer never has to repeat information.',
+    'Write the next message in this exact customer conversation. Answer the latest customer message, not the general topic. Use prior messages so the customer never repeats information.',
+    'First decide whether a reply adds value. If the customer has only acknowledged, thanked, politely declined, deferred, or said they will contact Tambala if needed, output exactly NO_REPLY. Do not send courtesy replies just to keep the conversation alive.',
+    'For a genuine question, answer the specific question first. For a service enquiry, briefly identify which Tambala service is relevant and ask one focused question that moves the discussion forward. For a project request, confirm only what is known and state the next useful step.',
+    'Never repeat a previous Tambala response or use filler such as "we are always ready to support you", "let us know when you need us", "thank you for your response", or "we will be happy to assist" unless those exact words are genuinely necessary to answer the latest message.',
     'Be warm, professional, natural and specific. Do not use a generic greeting or canned acknowledgement when a real answer is possible.',
     'Use only facts supported by the conversation or verified company context. Never invent prices, timelines, availability, technical fixes, approvals, completed work, guarantees or commitments.',
     'If the answer is not known, say briefly what needs checking and ask at most one useful clarifying question. Do not claim that a human has been notified unless the provided ticket context confirms routing.',
     'Keep the reply concise, usually 10–35 words, and NEVER exceed 60 words. Output only the customer-facing message, with no labels, analysis, quotation marks or markdown.',
-    'If the latest message is only an automated acknowledgement, out-of-office message, or contains nothing requiring a response, output exactly NO_REPLY.',
     `Verified customer: ${businessName}`,
     `Reply intent classification: ${input.intent}`,
     `Customer Relations routing: ${input.serviceTicket ? 'An actionable existing-client request has been logged and assigned to Customer Relations. You may briefly confirm it has been passed to the team, without exposing internal IDs.' : 'No Customer Relations ticket was created. Do not claim one exists.'}`,
@@ -1025,6 +1030,8 @@ async function autoRespondToCustomer(input: {
     contactLabel: businessName,
   });
   if (queued.status === 'queued') {
+    // Link the outbound response to the exact inbound message for auditability.
+    await messageStore().update(queued.id, { reply_to_message_id: input.message.id });
     const outcomes = await runOutbox();
     const outcome = outcomes.find((row) => row.id === queued.id);
     console.info('Contextual WhatsApp auto-reply queued.', {
