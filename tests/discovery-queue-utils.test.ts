@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractDiscoveryRecommendation, fetchAllPages, hasDiscoveryQueueHandoff, isFalseMissingDeliverableReview, isResearchDailyQuotaExhausted, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority, isSingleMalawiMobile } from '../src/organization/workforce/discovery-queue-utils.ts';
+import { extractDiscoveryRecommendation, fetchAllPages, hasDiscoveryQueueHandoff, isFalseMissingDeliverableReview, isResearchDailyQuotaExhausted, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority, isSingleMalawiMobile, isValidFirstContactDraft } from '../src/organization/workforce/discovery-queue-utils.ts';
 
 test('pauses Research after a recent OpenRouter free daily quota failure only', () => {
   const now = new Date('2026-11-25T12:00:00.000Z');
@@ -73,6 +73,15 @@ test('accepts only one correctly formatted Malawian mobile contact', () => {
   assert.equal(isSingleMalawiMobile('+265 999 960 985 / +265 999 960 770'), false);
   assert.equal(isSingleMalawiMobile('+265 990 672 924; toll-free 4301'), false);
   assert.equal(isSingleMalawiMobile(null), false);
+});
+
+test('requires a concise personalised first-contact draft before qualification', () => {
+  assert.equal(isValidFirstContactDraft('I noticed your lodge offers kayaking and boat trips. We build guest enquiry websites. Would a short chat be useful?'), true);
+  assert.equal(isValidFirstContactDraft('A generic introduction without a question or organisation detail.'), false);
+  assert.equal(isValidFirstContactDraft('A short draft?'), false);
+  assert.equal(isValidFirstContactDraft('I noticed your business. Would [insert name] be open to a conversation?'), false);
+  assert.equal(isValidFirstContactDraft('word '.repeat(61) + '?'), false);
+  assert.equal(isValidFirstContactDraft(null), false);
 });
 
 test('routes Research recommendations without promoting incomplete WhatsApp prospects', () => {

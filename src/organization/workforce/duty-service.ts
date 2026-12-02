@@ -1,5 +1,5 @@
 import { supabaseInsert, supabaseSelect, supabaseUpdate } from '../../lib/supabase.js';
-import { fetchAllPages, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority, isSingleMalawiMobile } from './discovery-queue-utils.js';
+import { fetchAllPages, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority, isSingleMalawiMobile, isValidFirstContactDraft } from './discovery-queue-utils.js';
 import { getBusinessSummary, getDetailedCRMContext, getVerifiedCompanyContext } from '../../services/ai/context.js';
 import { askTambalaAI, askTambalaAIWithWebResearch, getAgentOperationalInfo } from '../../services/ai.js';
 import { getOrganizationSnapshot } from '../service.js';
@@ -493,6 +493,7 @@ function buildStoredDiscoveryReview(prospect: DiscoveryQueueRow): {
   if (!serviceFit.length) gaps.push('No Tambala service fit is recorded.');
   if (prospect.verification_status !== 'verified') gaps.push('The prospect is not fully verified.');
   if (!singlePhone) gaps.push('A single unambiguous public WhatsApp number is not recorded.');
+  if (!isValidFirstContactDraft(prospect.first_contact_message)) gaps.push('No valid personalised first-contact draft of 60 words or fewer ending in a question is stored.');
   if (excludedSector) gaps.push('The sector is excluded by Tambala prospecting rules.');
   const recommendation: 'QUALIFY' | 'INVESTIGATE' | 'REJECT' =
     excludedSector ? 'REJECT' : gaps.length === 0 ? 'QUALIFY' : 'INVESTIGATE';
