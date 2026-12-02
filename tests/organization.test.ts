@@ -342,7 +342,7 @@ test('discovery validation accepts Unicode hyphens and requires contact evidence
     '**Direct Need Evidence**\n- The official source documents a current digital workflow need: https://example.mw/services/\n**Recommendation**',
   ).replace('- **INVESTIGATE**: Further confirmation is required.', '- **QUALIFY**: The need is directly supported.');
   assert.equal(validateDiscoveryQueueDeliverable(context, qualifyWithNeed).ok, true);
-  assert.equal(validateDiscoveryQueueDeliverable(context, report.replace('info@example.mw', '')).ok, false);
+  assert.equal(validateDiscoveryQueueDeliverable(context, report.replace('info@example.mw', '').replace('+265 991 000 000', '')).ok, false);
   const sourcedContext = JSON.stringify({ prospect: {
     id: 'queue-789', organisation_name: 'AMG Global - Malawi', service_fit: ['Web Development', 'Software Development'],
     published_services: ['Audit Services', 'Tax Services', 'Advisory Services', 'Forensic Services'],
