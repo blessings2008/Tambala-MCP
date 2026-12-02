@@ -561,7 +561,7 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
 
     let created = 0;
     // Old INVESTIGATE records are intentionally held for better evidence. Do not
-    // let the oldest held records occupy the first three slots forever and starve
+    // let the oldest held records occupy the first ten slots forever and starve
     // newer, complete prospects from deterministic qualification.
     const prospects = allReviewCandidates
       .filter((item) => !item.research_notes?.startsWith('Research outcome: INVESTIGATE'))
