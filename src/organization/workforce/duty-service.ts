@@ -210,13 +210,13 @@ let discoveryQueueDispatchRunning = false;
  * Claim new queue records for deterministic qualification. Research has already
  * supplied the source-backed record; do not send it back through an AI review loop.
  */
-export async function dispatchNewDiscoveryQueue(maxCount = 5): Promise<number> {
+export async function dispatchNewDiscoveryQueue(maxCount = 10): Promise<number> {
   if (!dbConfigured() || discoveryQueueDispatchRunning || maxCount <= 0) return 0;
   discoveryQueueDispatchRunning = true;
   try {
     const pending = await supabaseSelect<DiscoveryQueueRow>(
       'lead_discovery_queue',
-      `select=id,organisation_name,website,sector,service_fit,reason_for_fit,decision_maker_name,decision_maker_title,public_email,public_phone,source_urls,research_date,verification_status,processing_status,first_contact_message,crm_lead_id,research_notes&processing_status=eq.new&order=created_at.asc&limit=${Math.min(5, Math.floor(maxCount))}`,
+      `select=id,organisation_name,website,sector,service_fit,reason_for_fit,decision_maker_name,decision_maker_title,public_email,public_phone,source_urls,research_date,verification_status,processing_status,first_contact_message,crm_lead_id,research_notes&processing_status=eq.new&order=created_at.asc&limit=${Math.min(10, Math.floor(maxCount))}`,
     );
     let claimed = 0;
     for (const prospect of pending) {
@@ -563,7 +563,7 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
     // newer, complete prospects from deterministic qualification.
     const prospects = allReviewCandidates
       .filter((item) => !item.research_notes?.startsWith('Research outcome: INVESTIGATE'))
-      .slice(0, 3);
+      .slice(0, 10);
     for (const prospect of prospects) {
       const existingApproval = approvals.find((item) =>
         item.action_type === 'crm_lead_promotion' && item.subject_id === prospect.id,
@@ -930,7 +930,7 @@ export async function runDutiesOnce(opts: { dutyId?: string; force?: boolean; ha
     const outcomes = opts.handoffsOnly ? [] : await runDueDuties(productionDeps(), opts);
     if (!opts.skipDiscoveryQueue) {
       const recovered = await dispatchReviewingDiscoveryQueue(3);
-      await dispatchNewDiscoveryQueue(Math.max(0, 3 - recovered));
+      await dispatchNewDiscoveryQueue(Math.max(0, 10 - recovered));
       try { await dispatchQualifiedDiscoveryApprovals(); }
       catch (error) { console.error('Qualified discovery approvals could not be processed:', error instanceof Error ? error.message : error); }
     }
