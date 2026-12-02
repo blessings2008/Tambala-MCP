@@ -254,7 +254,9 @@ function normaliseDiscoveryName(value: string): string {
 const approvedProspectDispatching = new Set<string>();
 
 async function queueApprovedProspectForSales(prospect: DiscoveryQueueRow, leadId: string): Promise<boolean> {
-  if (prospect.verification_status !== 'verified' || !prospect.service_fit.length || !isSingleMalawiMobile(prospect.public_phone) || !prospect.reason_for_fit?.trim() || !Array.isArray(prospect.source_urls) || prospect.source_urls.length === 0) return false;
+  const draft = typeof prospect.first_contact_message === 'string' ? prospect.first_contact_message.trim() : '';
+  const draftWords = draft ? draft.split(/\s+/).filter(Boolean).length : 0;
+  if (prospect.verification_status !== 'verified' || !prospect.service_fit.length || !isSingleMalawiMobile(prospect.public_phone) || !prospect.reason_for_fit?.trim() || !Array.isArray(prospect.source_urls) || prospect.source_urls.length === 0 || draft.length < 30 || draftWords > 60 || !/\?\s*$/.test(draft) || /\[[^\]]+\]|\b(?:insert name|company name|lorem ipsum)\b/i.test(draft)) return false;
   if (approvedProspectDispatching.has(leadId)) return false;
   const active = await supabaseSelect<{ id: string }>(
     'organization_handoffs',
