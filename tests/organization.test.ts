@@ -328,6 +328,7 @@ test('discovery validation accepts Unicode hyphens and requires contact evidence
     '- Web Development is supported by https://example.mw/services',
     'Public Organisational Contact Evidence:',
     '- Email: info@example.mw (https://example.mw/services)',
+    '- Phone: +265 991 000 000 (https://example.mw/services)',
     'Remaining Verification Gaps:',
     '- Current project budget is not publicly confirmed.',
     '**Recommendation**',
