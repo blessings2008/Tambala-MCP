@@ -1,3 +1,5 @@
+import { normalizePhoneFromLabel } from '../../channels/phone.js';
+
 export interface DiscoveryQueueHandoffMarker { request: string; status?: string; created_at?: string; completed_at?: string | null; error?: string | null }
 
 /** Persistent circuit-breaker predicate for the Research provider's daily free-model quota. */
@@ -16,6 +18,13 @@ export function isResearchDailyQuotaExhausted(
 }
 
 export type DiscoveryRecommendation = 'QUALIFY' | 'INVESTIGATE' | 'REJECT';
+
+export function isSingleMalawiMobile(value: string | null | undefined): boolean {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  const phone = normalizePhoneFromLabel(value);
+  return Boolean(phone && phone.startsWith('265') && phone.length === 12 && /^[89]/.test(phone.slice(3)));
+}
+
 
 export interface DiscoveryOutcomeRoute {
   outcome: 'QUALIFY' | 'INVESTIGATE' | 'REJECT';
@@ -52,7 +61,7 @@ export function routeDiscoveryRecommendation(
   const gaps = [
     verificationStatus !== 'verified' ? 'the prospect record is not fully verified' : '',
     serviceFitCount <= 0 ? 'no Tambala service fit is recorded' : '',
-    (publicPhone?.replace(/\D/g, '').length ?? 0) < 8 ? 'no valid public WhatsApp phone number is available' : '',
+    !isSingleMalawiMobile(publicPhone) ? 'no single valid Malawian public mobile number is available' : '',
   ].filter(Boolean);
   if (gaps.length) {
     return {

@@ -367,37 +367,20 @@ export function approvedFirstContactTarget(contextSummary: string | null): { pho
   }
 }
 
-function approvedFirstContactMessage(contextSummary: string | null, target: { phone: string; contact: string }): string | null {
+function approvedFirstContactMessage(contextSummary: string | null, _target: { phone: string; contact: string }): string | null {
   if (!contextSummary) return null;
   try {
     const root = JSON.parse(contextSummary) as Record<string, unknown>;
     const prospect = root.prospect && typeof root.prospect === 'object' ? root.prospect as Record<string, unknown> : {};
     const prepared = typeof prospect.first_contact_message === 'string' ? prospect.first_contact_message.trim() : '';
-    if (prepared.length >= 30 && prepared.length <= 1500) return prepared;
-
-    const sector = typeof prospect.sector === 'string' ? prospect.sector.trim() : '';
-    const fit = Array.isArray(prospect.service_fit) ? prospect.service_fit.filter((v): v is string => typeof v === 'string') : [];
-    const labels: Record<string, string> = {
-      web_development: 'website design and development',
-      digital_product_development: 'digital product development',
-      software_development: 'custom software development',
-      social_media_management: 'social media management and content planning',
-    };
-    const services = [...new Set(fit.map((item) => labels[item.toLowerCase().replace(/[\s-]+/g, '_')]).filter(Boolean))];
-    if (!services.length) return null;
-    const sectorLine = sector ? ` I came across your work in ${sector}.` : '';
-    return [
-      `Good morning. My name is Bless from Tambala Technologies.`,
-      `I wanted to introduce our services to ${target.contact}.${sectorLine}`,
-      `We provide ${services.join(' and ')} to help organisations strengthen their digital presence and communicate their work more effectively.`,
-      'Would you be open to a brief conversation about whether these services could be useful to your organisation?',
-      'Thank you for your time.',
-    ].join('\n\n');
+    const words = prepared ? prepared.split(/\s+/).filter(Boolean).length : 0;
+    const hasPlaceholder = /\[[^\]]+\]|\b(?:insert name|company name|lorem ipsum)\b/i.test(prepared);
+    if (prepared.length >= 30 && words <= 60 && /\?\s*$/.test(prepared) && !hasPlaceholder) return prepared;
+    return null;
   } catch {
     return null;
   }
 }
-
 function parseLegacyFirstContactAction(raw: string, target: { phone: string; contact: string }): { action: Action; clean: string } | null {
   const fence = String.fromCharCode(96).repeat(3);
   const blocks = [...raw.matchAll(new RegExp(fence + '(?:json)?\\s*([\\s\\S]*?)' + fence, 'gi'))];

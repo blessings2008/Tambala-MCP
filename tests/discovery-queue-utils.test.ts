@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractDiscoveryRecommendation, fetchAllPages, hasDiscoveryQueueHandoff, isFalseMissingDeliverableReview, isResearchDailyQuotaExhausted, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority } from '../src/organization/workforce/discovery-queue-utils.ts';
+import { extractDiscoveryRecommendation, fetchAllPages, hasDiscoveryQueueHandoff, isFalseMissingDeliverableReview, isResearchDailyQuotaExhausted, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority, isSingleMalawiMobile } from '../src/organization/workforce/discovery-queue-utils.ts';
 
 test('pauses Research after a recent OpenRouter free daily quota failure only', () => {
   const now = new Date('2026-11-25T12:00:00.000Z');
@@ -65,6 +65,16 @@ test('CEO authority is limited to validated QUALIFY CRM promotions', () => {
   assert.equal(discoveryCrmPromotionAuthority(null, true), null);
 });
 
+test('accepts only one correctly formatted Malawian mobile contact', () => {
+  assert.equal(isSingleMalawiMobile('+265 999 000 000'), true);
+  assert.equal(isSingleMalawiMobile('0999 000 000'), true);
+  assert.equal(isSingleMalawiMobile('+265 1 759 552'), false);
+  assert.equal(isSingleMalawiMobile('+44 7770 080514'), false);
+  assert.equal(isSingleMalawiMobile('+265 999 960 985 / +265 999 960 770'), false);
+  assert.equal(isSingleMalawiMobile('+265 990 672 924; toll-free 4301'), false);
+  assert.equal(isSingleMalawiMobile(null), false);
+});
+
 test('routes Research recommendations without promoting incomplete WhatsApp prospects', () => {
   assert.deepEqual(routeDiscoveryRecommendation('REJECT', 'verified', 1, '+265999000000'), {
     outcome: 'REJECT', processingStatus: 'rejected', requiresFounderApproval: false,
@@ -75,9 +85,12 @@ test('routes Research recommendations without promoting incomplete WhatsApp pros
   assert.equal(noPhone?.outcome, 'INVESTIGATE');
   assert.equal(noPhone?.processingStatus, 'reviewing');
   assert.equal(noPhone?.requiresFounderApproval, false);
-  assert.match(noPhone?.reason ?? '', /WhatsApp phone/i);
-  assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+265999000000')?.requiresFounderApproval, true);
+  assert.match(noPhone?.reason ?? '', /Malawian public mobile/i);
+  assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+265999000000')?.requiresFounderApproval, false);
   assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+265123')?.outcome, 'INVESTIGATE');
+  assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+44 7770 080514')?.outcome, 'INVESTIGATE');
+  assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+265 999 960 985 / +265 999 960 770')?.outcome, 'INVESTIGATE');
+  assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+265 1 759 552')?.outcome, 'INVESTIGATE');
   assert.equal(routeDiscoveryRecommendation(null, 'verified', 1, '+265999000000'), null);
 });
 

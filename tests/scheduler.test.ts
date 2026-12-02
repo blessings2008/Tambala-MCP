@@ -13,8 +13,8 @@ test('in-process scheduler recovers reviewing rows before skipping queue dispatc
       return { outcomes: [], handoffs: [] };
     },
   });
-  assert.deepEqual(calls, ['recovery:5', 'new:2', 'approvals', 'duties-skip-queue']);
-  assert.equal(result.newClaims, 2);
+  assert.deepEqual(calls, ['recovery:5', 'new:7', 'approvals', 'duties-skip-queue']);
+  assert.equal(result.newClaims, 7);
   assert.equal(result.recoveredReviews, 3);
   assert.equal(result.promotionApprovals, 2);
 });

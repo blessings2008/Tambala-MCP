@@ -1,5 +1,5 @@
 import { supabaseInsert, supabaseSelect, supabaseUpdate } from '../../lib/supabase.js';
-import { fetchAllPages, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority } from './discovery-queue-utils.js';
+import { fetchAllPages, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority, isSingleMalawiMobile } from './discovery-queue-utils.js';
 import { getBusinessSummary, getDetailedCRMContext, getVerifiedCompanyContext } from '../../services/ai/context.js';
 import { askTambalaAI, askTambalaAIWithWebResearch, getAgentOperationalInfo } from '../../services/ai.js';
 import { getOrganizationSnapshot } from '../service.js';
@@ -254,7 +254,9 @@ function normaliseDiscoveryName(value: string): string {
 const approvedProspectDispatching = new Set<string>();
 
 async function queueApprovedProspectForSales(prospect: DiscoveryQueueRow, leadId: string): Promise<boolean> {
-  if (prospect.verification_status !== 'verified' || !prospect.service_fit.length || !prospect.public_phone || !prospect.reason_for_fit?.trim() || !Array.isArray(prospect.source_urls) || prospect.source_urls.length === 0) return false;
+  const draft = typeof prospect.first_contact_message === 'string' ? prospect.first_contact_message.trim() : '';
+  const draftWords = draft ? draft.split(/\s+/).filter(Boolean).length : 0;
+  if (prospect.verification_status !== 'verified' || !prospect.service_fit.length || !isSingleMalawiMobile(prospect.public_phone) || !prospect.reason_for_fit?.trim() || !Array.isArray(prospect.source_urls) || prospect.source_urls.length === 0 || draft.length < 30 || draftWords > 60 || !/\?\s*$/.test(draft) || /\[[^\]]+\]|\b(?:insert name|company name|lorem ipsum)\b/i.test(draft)) return false;
   if (approvedProspectDispatching.has(leadId)) return false;
   const active = await supabaseSelect<{ id: string }>(
     'organization_handoffs',
@@ -288,7 +290,7 @@ async function queueApprovedProspectForSales(prospect: DiscoveryQueueRow, leadId
   if (!rawWhatsApp) return false;
   const phone = normalizePhoneFromLabel(rawWhatsApp);
   const publishedPhone = normalizePhoneFromLabel(prospect.public_phone);
-  if (!phone || !publishedPhone || phone !== publishedPhone) return false;
+  if (!phone || !publishedPhone || phone !== publishedPhone || !isSingleMalawiMobile(rawWhatsApp) || !isSingleMalawiMobile(prospect.public_phone)) return false;
 
   const phoneDigits = phone;
   const sentMessages = await supabaseSelect<{ number: string; status: string }>(
@@ -482,7 +484,7 @@ function buildStoredDiscoveryReview(prospect: DiscoveryQueueRow): {
   const rawPhoneParts = typeof prospect.public_phone === 'string'
     ? prospect.public_phone.split(/[;,/]/).map((value) => value.trim()).filter(Boolean)
     : [];
-  const singlePhone = rawPhoneParts.length === 1 ? normalizePhoneFromLabel(rawPhoneParts[0]) : null;
+  const singlePhone = rawPhoneParts.length === 1 && isSingleMalawiMobile(rawPhoneParts[0]) ? normalizePhoneFromLabel(rawPhoneParts[0]) : null;
   const reason = prospect.reason_for_fit?.trim() ?? '';
   const excludedSector = /\b(education|school|university|college|healthcare|hospital|clinic|pharma|pharmaceutical)\b/i.test(prospect.sector ?? '');
   const gaps: string[] = [];
@@ -559,7 +561,7 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
 
     let created = 0;
     // Old INVESTIGATE records are intentionally held for better evidence. Do not
-    // let the oldest held records occupy the first three slots forever and starve
+    // let the oldest held records occupy the first ten slots forever and starve
     // newer, complete prospects from deterministic qualification.
     const prospects = allReviewCandidates
       .filter((item) => !item.research_notes?.startsWith('Research outcome: INVESTIGATE'))
