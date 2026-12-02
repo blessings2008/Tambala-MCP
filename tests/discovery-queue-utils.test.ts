@@ -76,8 +76,11 @@ test('routes Research recommendations without promoting incomplete WhatsApp pros
   assert.equal(noPhone?.processingStatus, 'reviewing');
   assert.equal(noPhone?.requiresFounderApproval, false);
   assert.match(noPhone?.reason ?? '', /WhatsApp phone/i);
-  assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+265999000000')?.requiresFounderApproval, true);
+  assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+265999000000')?.requiresFounderApproval, false);
   assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+265123')?.outcome, 'INVESTIGATE');
+  assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+44 7770 080514')?.outcome, 'INVESTIGATE');
+  assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+265 999 960 985 / +265 999 960 770')?.outcome, 'INVESTIGATE');
+  assert.equal(routeDiscoveryRecommendation('QUALIFY', 'verified', 1, '+265 1 759 552')?.outcome, 'INVESTIGATE');
   assert.equal(routeDiscoveryRecommendation(null, 'verified', 1, '+265999000000'), null);
 });
 
