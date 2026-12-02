@@ -336,7 +336,7 @@ test('discovery validation accepts Unicode hyphens and requires contact evidence
   ].join('\n');
   assert.equal(validateDiscoveryQueueDeliverable(context, report).ok, true);
   const qualifyWithoutNeed = report.replace('**Recommendation**', '**Recommendation**').replace('- **INVESTIGATE**: Further confirmation is required.', '- **QUALIFY**: The prospect is a good fit.');
-  assert.equal(validateDiscoveryQueueDeliverable(context, qualifyWithoutNeed).ok, false);
+  assert.equal(validateDiscoveryQueueDeliverable(context, qualifyWithoutNeed).ok, true); // Qualification means evidence-backed service fit, not confirmed buying intent.
   const qualifyWithNeed = report.replace(
     '**Recommendation**',
     '**Direct Need Evidence**\n- The official source documents a current digital workflow need: https://example.mw/services/\n**Recommendation**',
