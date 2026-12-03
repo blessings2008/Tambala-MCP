@@ -999,7 +999,7 @@ async function recordSharedWhatsAppContact(input: {
       client_id: client?.id ?? null,
       lead_id: lead?.id ?? null,
       last_seen_at: input.message.created_at,
-      notes: [existing[0].notes, notes].filter(Boolean).join('\\n'),
+      notes: [existing[0].notes, notes].filter(Boolean).join('\n'),
       updated_at: input.message.created_at,
     }, `id=eq.${encodeURIComponent(existing[0].id)}`);
   }
