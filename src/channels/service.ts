@@ -1041,27 +1041,45 @@ async function autoRespondToCustomer(input: {
   const blocked = await messageStore().blockedNumbers();
   if (blocked.has(digits)) return;
 
-  const [clients, leads] = await Promise.all([
+  const [clients, leads, sharedContacts] = await Promise.all([
     supabaseSelect<{ id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null; status: string }>(
       'clients', 'select=id,name,business_name,phone,whatsapp,status&limit=2000',
     ),
     supabaseSelect<{ id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null; status: string; do_not_contact: boolean | null }>(
       'leads', 'select=id,name,business_name,phone,whatsapp,status,do_not_contact&limit=2000',
     ),
+    supabaseSelect<{ phone: string; lead_id: string | null; client_id: string | null; do_not_contact: boolean | null }>(
+      'customer_service_contacts', 'select=phone,lead_id,client_id,do_not_contact&limit=5000',
+    ),
   ]);
-  const clientMatches = clients.filter((row) =>
+  const matches = new Map<string, typeof clients[number] | typeof leads[number]>();
+  for (const row of clients.filter((row) =>
     ['active', 'lead'].includes(String(row.status).toLowerCase()) &&
     [row.phone, row.whatsapp].some((value) => normalizePhoneFromLabel(value) === digits),
-  );
-  const leadMatches = leads.filter((row) =>
+  )) matches.set(`client:${row.id}`, row);
+  for (const row of leads.filter((row) =>
     !['lost', 'won'].includes(String(row.status).toLowerCase()) &&
     row.do_not_contact !== true &&
     [row.phone, row.whatsapp].some((value) => normalizePhoneFromLabel(value) === digits),
-  );
+  )) matches.set(`lead:${row.id}`, row);
+  // A shared contact card can add an authorised alternate contact without replacing
+  // the organisation's primary CRM number. It is still matched to the linked lead/client.
+  for (const contact of sharedContacts.filter((row) =>
+    normalizePhoneFromLabel(row.phone) === digits && row.do_not_contact !== true,
+  )) {
+    if (contact.client_id) {
+      const client = clients.find((row) => row.id === contact.client_id && ['active', 'lead'].includes(String(row.status).toLowerCase()));
+      if (client) matches.set(`client:${client.id}`, client);
+    }
+    if (contact.lead_id) {
+      const lead = leads.find((row) => row.id === contact.lead_id && !['lost', 'won'].includes(String(row.status).toLowerCase()) && row.do_not_contact !== true);
+      if (lead) matches.set(`lead:${lead.id}`, lead);
+    }
+  }
   // Ambiguous or unregistered senders are logged, but never receive autonomous replies.
-  if (clientMatches.length + leadMatches.length !== 1) return;
+  if (matches.size !== 1) return;
 
-  const known = clientMatches[0] ?? leadMatches[0];
+  const known = [...matches.values()][0];
   const businessName = String(known.business_name || known.name || input.label || 'the customer');
   const recent = (await messageStore().recent(250))
     .filter((row) => row.number?.replace(/\D/g, '') === digits && row.created_at >= new Date(Date.now() - 30 * 86_400_000).toISOString())
