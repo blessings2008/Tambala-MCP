@@ -967,12 +967,12 @@ async function recordSharedWhatsAppContact(input: {
   }
   const lead = leadMatches[0] ?? null;
   const client = clientMatches[0] ?? null;
-  const existing = await supabaseSelect<{ id: string; lead_id: string | null; client_id: string | null; display_name: string | null }>(
-    'customer_service_contacts', `select=id,lead_id,client_id,display_name&phone=eq.${encodeURIComponent(sharedNumber)}&limit=2`,
+  const existing = await supabaseSelect<{ id: string; lead_id: string | null; client_id: string | null; display_name: string | null; notes: string | null }>(
+    'customer_service_contacts', `select=id,lead_id,client_id,display_name,notes&phone=eq.${encodeURIComponent(sharedNumber)}&limit=2`,
   );
   if (existing.length > 1 || (existing.length === 1 &&
-      ((lead && existing[0].lead_id && existing[0].lead_id !== lead.id) ||
-       (client && existing[0].client_id && existing[0].client_id !== client.id)))) {
+      ((existing[0].lead_id && existing[0].lead_id !== (lead?.id ?? null)) ||
+       (existing[0].client_id && existing[0].client_id !== (client?.id ?? null))))) {
     return 'That number is already associated with a different CRM record; no changes were made.';
   }
   const businessName = String((lead ?? client)?.business_name || (lead ?? client)?.name || input.senderLabel || 'Unknown organisation');
@@ -995,8 +995,11 @@ async function recordSharedWhatsAppContact(input: {
     await supabaseUpdate('customer_service_contacts', {
       display_name: contactName ?? existing[0].display_name,
       company_name: businessName,
+      contact_type: client ? 'client' : 'prospect',
+      client_id: client?.id ?? null,
+      lead_id: lead?.id ?? null,
       last_seen_at: input.message.created_at,
-      notes,
+      notes: [existing[0].notes, notes].filter(Boolean).join('\\n'),
       updated_at: input.message.created_at,
     }, `id=eq.${encodeURIComponent(existing[0].id)}`);
   }
