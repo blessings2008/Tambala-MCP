@@ -615,10 +615,20 @@ async function verifyOutreachLead(number: string): Promise<string | null> {
   const matches = [...primaryMatches, ...alternateMatches];
   if (matches.length !== 1) return null;
   const hit = matches[0];
+  const isAlternate = alternateMatches.length === 1;
   const label = String(hit.business_name || hit.name || 'Verified CRM lead');
+  const needsPromotion = !isAlternate && normalizePhoneFromLabel(hit.whatsapp) !== number;
+  const persistVerifiedWhatsApp = async () => {
+    if (needsPromotion) {
+      await supabaseUpdate('leads', { whatsapp: number, updated_at: new Date().toISOString() }, 'id=eq.' + encodeURIComponent(hit.id));
+      console.info('Research-validated CRM phone promoted to WhatsApp after Evolution verification.', { leadId: hit.id });
+    }
+  };
   const cached = whatsappCheckCache.get(number);
   if (cached && Date.now() - cached.at < 24 * 60 * 60_000) {
-    return cached.exists ? label + ' (verified CRM alternate/contact)' : null;
+    if (!cached.exists) return null;
+    await persistVerifiedWhatsApp();
+    return label + (isAlternate ? ' (verified alternate contact)' : ' (lead)');
   }
 
   let release!: () => void;
@@ -631,8 +641,10 @@ async function verifyOutreachLead(number: string): Promise<string | null> {
     lastWhatsAppCheckAt = Date.now();
     const exists = await isWhatsAppNumber(number);
     whatsappCheckCache.set(number, { at: Date.now(), exists });
-    console.info('WhatsApp CRM verification completed', { waitMs, exists, contactType: alternateMatches.length ? 'alternate' : 'primary' });
-    return exists ? label + (alternateMatches.length ? ' (verified alternate contact)' : ' (lead)') : null;
+    console.info('WhatsApp CRM verification completed', { waitMs, exists, contactType: isAlternate ? 'alternate' : 'primary' });
+    if (!exists) return null;
+    await persistVerifiedWhatsApp();
+    return label + (isAlternate ? ' (verified alternate contact)' : ' (lead)');
   } finally {
     release();
   }
