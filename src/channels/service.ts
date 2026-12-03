@@ -967,8 +967,8 @@ async function recordSharedWhatsAppContact(input: {
   }
   const lead = leadMatches[0] ?? null;
   const client = clientMatches[0] ?? null;
-  const existing = await supabaseSelect<{ id: string; lead_id: string | null; client_id: string | null }>(
-    'customer_service_contacts', `select=id,lead_id,client_id&phone=eq.${encodeURIComponent(sharedNumber)}&limit=2`,
+  const existing = await supabaseSelect<{ id: string; lead_id: string | null; client_id: string | null; display_name: string | null }>(
+    'customer_service_contacts', `select=id,lead_id,client_id,display_name&phone=eq.${encodeURIComponent(sharedNumber)}&limit=2`,
   );
   if (existing.length > 1 || (existing.length === 1 &&
       ((lead && existing[0].lead_id && existing[0].lead_id !== lead.id) ||
@@ -993,7 +993,7 @@ async function recordSharedWhatsAppContact(input: {
     });
   } else {
     await supabaseUpdate('customer_service_contacts', {
-      display_name: existing[0].id ? contactName : null,
+      display_name: contactName ?? existing[0].display_name,
       company_name: businessName,
       last_seen_at: input.message.created_at,
       notes,
@@ -1006,7 +1006,6 @@ async function recordSharedWhatsAppContact(input: {
     await supabaseUpdate('leads', {
       whatsapp: sharedNumber,
       updated_at: input.message.created_at,
-      notes: String(lead.name ? '' : '').concat(''),
     }, `id=eq.${encodeURIComponent(lead.id)}`);
     return `Saved and WhatsApp-verified the shared contact under ${businessName}; it is now available as the lead's verified WhatsApp destination.`;
   }
