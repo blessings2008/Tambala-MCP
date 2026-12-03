@@ -172,12 +172,19 @@ async function reconcileCustomerOutbox(outcomes: SendOutcome[]): Promise<void> {
       if (!message || message.direction !== 'out' || message.audience !== 'client' ||
           !message.number || !['outreach', 'followup'].includes(message.purpose)) continue;
       const digits = message.number.replace(/\D/g, '');
-      const leads = await supabaseSelect<{
-        id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null;
-        status: string; next_follow_up_at: string | null; notes: string | null;
-      }>('leads', 'select=id,name,business_name,phone,whatsapp,status,next_follow_up_at,notes&limit=2000');
+      const [leads, alternateContacts] = await Promise.all([
+        supabaseSelect<{
+          id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null;
+          status: string; next_follow_up_at: string | null; notes: string | null;
+        }>('leads', 'select=id,name,business_name,phone,whatsapp,status,next_follow_up_at,notes&limit=2000'),
+        supabaseSelect<{ lead_id: string | null; phone: string; do_not_contact: boolean }>(
+          'customer_service_contacts', 'select=lead_id,phone,do_not_contact&limit=5000',
+        ),
+      ]);
       const matches = leads.filter((lead) =>
-        [lead.phone, lead.whatsapp].some((value) => String(value ?? '').replace(/\D/g, '') === digits),
+        [lead.phone, lead.whatsapp].some((value) => String(value ?? '').replace(/\\D/g, '') === digits) ||
+        alternateContacts.some((contact) => contact.lead_id === lead.id && !contact.do_not_contact &&
+          String(contact.phone ?? '').replace(/\\D/g, '') === digits),
       );
       if (matches.length !== 1) {
         if (matches.length > 1) console.warn('CRM message reconciliation held: destination matches multiple leads.', { messageId: message.id });
