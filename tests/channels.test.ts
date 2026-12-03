@@ -601,7 +601,7 @@ test('inbound: contact cards extract one unambiguous number and preserve the con
   const one = { contactMessage: { displayName: 'Jane Phiri', vcard: 'BEGIN:VCARD\nVERSION:3.0\nFN:Jane Phiri\nTEL;TYPE=CELL;waid=265999123456:+265999123456\nEND:VCARD' } };
   assert.deepEqual(extractSharedContacts(one), [{ name: 'Jane Phiri', number: '265999123456' }]);
   assert.match(messageText(one), /Jane Phiri/);
-  assert.match(messageText(one), /\\+265999123456/);
+  assert.match(messageText(one), /\+265999123456/);
   const ambiguous = { contactMessage: { displayName: 'Jane', vcard: 'BEGIN:VCARD\nFN:Jane\nTEL;TYPE=CELL:+265999123456\nTEL;TYPE=WORK:+26518881234\nEND:VCARD' } };
   assert.deepEqual(extractSharedContacts(ambiguous), []);
   const cards = { contactsArrayMessage: { contacts: [
