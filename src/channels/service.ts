@@ -182,9 +182,9 @@ async function reconcileCustomerOutbox(outcomes: SendOutcome[]): Promise<void> {
         ),
       ]);
       const matches = leads.filter((lead) =>
-        [lead.phone, lead.whatsapp].some((value) => String(value ?? '').replace(/\\D/g, '') === digits) ||
+        [lead.phone, lead.whatsapp].some((value) => String(value ?? '').replace(/\D/g, '') === digits) ||
         alternateContacts.some((contact) => contact.lead_id === lead.id && !contact.do_not_contact &&
-          String(contact.phone ?? '').replace(/\\D/g, '') === digits),
+          String(contact.phone ?? '').replace(/\D/g, '') === digits),
       );
       if (matches.length !== 1) {
         if (matches.length > 1) console.warn('CRM message reconciliation held: destination matches multiple leads.', { messageId: message.id });
