@@ -79,17 +79,25 @@ export function extractSharedContacts(message: Record<string, unknown> | undefin
     const fn = vcard.match(/^FN(?:;[^:]*)?:(.+)$/im)?.[1]?.trim();
     const name = (typeof card.displayName === 'string' && card.displayName.trim()) || fn || null;
     const candidates = new Set<string>();
-    const waids = [...vcard.matchAll(/waid=(\+?\d{8,15})/gi)].map((match) => match[1]);
+    const rawCandidates = new Set<string>();
+    const waids = [...vcard.matchAll(/waid=(\\+?\\d{8,15})/gi)].map((match) => match[1]);
     for (const value of waids) {
       const normalized = normalizePhone(value);
-      if (normalized) candidates.add(normalized);
+      if (normalized) {
+        candidates.add(normalized);
+        rawCandidates.add(normalized);
+      }
     }
     const telLines = [...vcard.matchAll(/^TEL(?:;[^:]*)?:(.+)$/gim)].map((match) => match[1].trim());
     for (const value of telLines) {
       const normalized = normalizePhoneFromLabel(value);
+      const rawDigits = value.replace(/\\D/g, '');
       if (normalized) candidates.add(normalized);
+      if (normalized || rawDigits) rawCandidates.add(normalized ?? rawDigits);
     }
-    if (candidates.size === 1) result.push({ name, number: [...candidates][0] });
+    // Do not pick the one valid mobile out of a card that also contains another
+    // number (for example, a landline). Multiple published numbers are ambiguous.
+    if (candidates.size === 1 && rawCandidates.size === 1) result.push({ name, number: [...candidates][0] });
   }
   return result;
 }
