@@ -195,7 +195,11 @@ export async function processOutbox(deps: OutboxDeps, max = 10): Promise<SendOut
     if (!row.number) { await deps.store.update(row.id, { status: 'failed', claimed_at: null, reason: 'No destination number is available.' }); out.push({ id: row.id, status: 'failed', reason: 'No destination number is available.' }); continue; }
     if (!deps.transport.configured()) { await wait('WhatsApp is not configured yet.'); continue; }
     if (row.audience === 'client') {
-      // Autonomous client delivery is permitted only through the validated queue path.
+      // Legacy or manually inserted queue rows must never bypass the persisted Founder approval.
+      if (row.from_role_id !== 'founder' && !row.approval_id) {
+        await wait('Founder approval record is missing; customer delivery is held for review.');
+        continue;
+      }
       if (blocked.has(row.number)) { await deps.store.update(row.id, { status: 'blocked', claimed_at: null, reason: 'This number opted out before the message was sent.' }); out.push({ id: row.id, status: 'blocked' }); continue; }
       if (!sendWindowOpen(now)) { await wait('Outside the sending window (Mon-Sat 07:30-19:30). It will go out when the window opens.'); continue; }
       const cooldownMs = Math.max(0, deps.cooldownMs ?? deps.pauseMs ?? 0);
