@@ -1,8 +1,8 @@
 import { localTime, toMinutes, type LocalTime } from '../organization/workforce/schedule.js';
 
 /**
- * Who may message whom, and when. Routine client communication is autonomously
- * permitted for authorised client-facing roles; safeguards are enforced by the outbox.
+ * Who may message whom, and when. Customer-facing messages from every role require
+ * an explicit Founder approval before delivery; the outbox enforces this gate.
  */
 export type Purpose = 'outreach' | 'followup' | 'invoice' | 'document' | 'notify_founder' | 'reply';
 export type Audience = 'founder' | 'client';
