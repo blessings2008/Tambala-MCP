@@ -137,7 +137,8 @@ export function validateDiscoveryQueueDeliverable(contextSummary: string | null,
   const gapsEnd = gapsTail.search(/\n\s*\*{0,2}recommendation\b/i);
   const gapsSection = gapsTail.slice(0, gapsEnd < 0 ? undefined : gapsEnd).replace(/[\s*:*-]/g, '');
   if (gapsSection.length < 3) return { ok: false, reason: 'The report must state the remaining verification gaps or explicitly say none were identified.' };
-  const recommendation = extractDiscoveryRecommendation(text, name);
+  const recommendation = extractDiscoveryRecommendation(text, name)
+    ?? (coreNameMatch && contactIdentityMatch ? extractDiscoveryRecommendation(text, nameParts.slice(0, 2).join(' ')) : null);
   if (!recommendation) return { ok: false, reason: 'The report must end with one explicit QUALIFY, INVESTIGATE, or REJECT recommendation.' };
   if (recommendation === 'QUALIFY' && (String(prospect.verification_status ?? '').toLowerCase() !== 'verified' || phones.length === 0 || !hasPhone)) {
     return { ok: false, reason: 'QUALIFY requires a verified prospect record and at least one supplied public WhatsApp phone number reproduced in the contact-evidence section.' };
