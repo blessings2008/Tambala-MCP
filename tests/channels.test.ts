@@ -275,11 +275,14 @@ test('outbox: first-contact messages with unresolved placeholders are never queu
   assert.equal(h.store.rows.filter((row) => row.audience === 'client').length, 0);
 });
 
-test('outbox: first-contact messages outside CRM still require explicit Founder approval', async () => {
+test('first-contact messages without a matching verified CRM lead are rejected before approval', async () => {
   const h = outboxHarness({ verifyOutreachLead: async () => null });
-  const result = await queueMessage(h.deps, { ...sales, to: '0888123456', text: 'Hello there.', purpose: 'outreach', contactLabel: 'Unverified Prospect' });
-  assert.equal(result.status, 'pending_approval');
-  assert.equal(h.approvals.length, 1);
+  await assert.rejects(
+    queueMessage(h.deps, { ...sales, to: '0888123456', text: 'Hello there.', purpose: 'outreach', contactLabel: 'Unverified Prospect' }),
+    /matching CRM lead with a verified WhatsApp number/i,
+  );
+  assert.equal(h.approvals.length, 0);
+  assert.equal(h.store.rows.length, 0);
   assert.equal(h.sent.some((item) => item.number === '265888123456'), false);
 });
 
@@ -294,7 +297,8 @@ test('outbox: legacy queued customer messages without Founder approval are held'
   });
   const results = await processOutbox(h.deps);
   assert.equal(results.find((item) => item.id === row.id)?.status, 'waiting');
-  assert.equal((await h.store.byId(row.id))?.status, 'pending_approval');
+  assert.equal((await h.store.byId(row.id))?.status, 'queued');
+  assert.match((await h.store.byId(row.id))?.reason ?? '', /Founder approval record is missing/);
   assert.equal(h.sent.some((item) => item.number === '265888123456'), false);
 });
 
@@ -449,7 +453,7 @@ test('inbound: actionable existing-client replies are passed to Customer Relatio
   const result = await handleEvolutionWebhook(h.deps, evt('265888123456@s.whatsapp.net', 'Please update the website gallery.', 'CLIENT-REQ-1'));
   assert.equal(result.forwarded, 1);
   assert.equal(routed.length, 1);
-  assert.match(routed[0], /^265888123456:Please update the website gallery:/);
+  assert.match(routed[0], /^265888123456:Please update the website gallery\.:/);
   assert.match(h.told.at(-1)!, /Customer Relations ticket T-100 created/);
 });
 
