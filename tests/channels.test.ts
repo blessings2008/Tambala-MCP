@@ -45,7 +45,7 @@ test('policy: customers always need approval, the Founder never does, rules are 
   assert.equal(decide({ ...base, to: '265888123456', agent: 'security' }, state).verdict, 'block');   // not a customer-facing role
   assert.equal(decide({ ...base, to: '265888123456', purpose: 'notify_founder' }, state).verdict, 'block');
   assert.equal(decide({ ...base, to: '265888123456', agent: 'founder' }, state).verdict, 'needs_approval');
-  assert.deepEqual([...CLIENT_FACING_AGENTS].sort(), ['finance', 'followup', 'outreach', 'payments']);
+  assert.deepEqual([...CLIENT_FACING_AGENTS].sort(), ['customer_relations', 'finance', 'followup', 'outreach', 'payments']);
   assert.ok(validateText('') && validateText('x'.repeat(1501)) && validateText('see http://a.com http://b.com http://c.com'));
   assert.equal(validateText('Hello'), null);
   assert.equal(OPT_OUT_PATTERN.test('STOP'), true);
