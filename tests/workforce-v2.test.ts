@@ -411,7 +411,7 @@ test('approved-prospect first-contact handoffs wait for explicit Founder message
   assert.equal(out[0].status, 'waiting');
   assert.equal(store.rows[0].status, 'awaiting_founder');
   assert.equal(prompts.length, 0, 'approved first-contact is assembled deterministically from the verified prospect record');
-  assert.match(store.rows[0].result ?? '', /waiting for the Founder's approval/);
+  assert.match(store.rows[0].result ?? '', /awaiting Founder approval/);
 });
 
 test('approved first-contact handoffs convert legacy WhatsApp action shape and wait for approval', async () => {
@@ -426,7 +426,7 @@ test('approved first-contact handoffs convert legacy WhatsApp action shape and w
       if (agent === 'orchestrator') return `DECISION: ACCEPT\nThe WhatsApp action was queued.`;
       return `**WhatsApp Outreach Action**\n\n\`\`\`json\n{\"action\":\"whatsapp\",\"purpose\":\"outreach\",\"destination\":\"+265 994 136 898\",\"message\":\"Hello AgriTrust team.\"}\n\`\`\`\n\nWhat I did: prepared the message.`;
     },
-    actions: { run: async () => 'Actions:\n✔ whatsapp: message queued for sending; delivery is not confirmed yet.' },
+    actions: { run: async () => 'Actions:\n✔ whatsapp: message is awaiting Founder approval.' },
   });
   await queueHandoff(store, {
     fromRoleId: 'ceo',
