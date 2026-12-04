@@ -405,7 +405,7 @@ test('approved-prospect first-contact handoffs wait for explicit Founder message
     toAgent: 'outreach',
     sourceDutyId: 'approved-prospect-first-contact',
     request: 'Founder-approved first contact for AgriTrust',
-    contextSummary: JSON.stringify({ prospect: { organisation_name: 'AgriTrust', service_fit: ['web_development'] }, crm_lead: { phone: '+265888123456' } }),
+    contextSummary: JSON.stringify({ prospect: { organisation_name: 'AgriTrust', service_fit: ['web_development'], first_contact_message: 'Hello AgriTrust team, Tambala Technologies supports businesses with web development and digital solutions. I came across your organisation while researching companies in Malawi and wanted to ask whether you are currently considering any website improvements or digital tools to support your work?' }, crm_lead: { phone: '+265888123456' } }),
   });
   const out = await processHandoffs(deps);
   assert.equal(out[0].status, 'waiting');
