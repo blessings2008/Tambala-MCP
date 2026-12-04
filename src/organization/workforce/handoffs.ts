@@ -409,6 +409,7 @@ function confirmsQueuedOrSentAction(value: string): boolean {
 /** Each delegation runs in an isolated, durable room. A room closes only after its deliverable is accepted. */
 export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<HandoffOutcome[]> {
   const outcomes: HandoffOutcome[] = [];
+  const quarantinedThisPass = new Set<string>();
   const since = new Date(deps.now().getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const [recent, founderDiscoveryReviews] = await Promise.all([
     deps.store.recent(since),
@@ -521,6 +522,7 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
     }
     const reason = 'The handoff worker lease expired. The task is paused for Founder review because external side effects may be uncertain. Verify the recorded outcome before authorising any new attempt.';
     if (!(await deps.store.quarantineExpired(stale.id, expiredBefore, reason))) continue;
+    quarantinedThisPass.add(stale.id);
     if (stale.task_id) {
       try {
         await deps.tasks.advance(stale.task_id, [{
@@ -547,7 +549,8 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
     if (
       waiting.status === 'awaiting_founder' &&
       waiting.task_id &&
-      waiting.error?.includes('handoff worker lease expired')
+      !quarantinedThisPass.has(waiting.id) &&
+      /handoff worker lease expired|worker stopped reporting heartbeats/i.test(waiting.error ?? '')
     ) {
       const currentStatus = await deps.tasks.getStatus(waiting.task_id);
       if (
