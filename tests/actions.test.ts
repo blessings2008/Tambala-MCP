@@ -172,7 +172,7 @@ test('first-contact outreach action waits for Founder approval', async () => {
   const outreach = parse(WA.replace('"purpose":"followup"', '"purpose":"outreach"'));
   const [r] = await executeActions(h.deps, ctx('outreach'), outreach);
   assert.equal(r.ok, true);
-  assert.match(r.detail, /awaiting Founder approval/i);
+  assert.match(r.detail, /waiting for the Founder's approval/i);
   assert.doesNotMatch(r.detail, /queued for sending/i);
   assert.equal(h.store.rows.find((m) => m.number === '265888123456')?.status, 'pending_approval');
 });
@@ -204,7 +204,7 @@ test('documents: without sendTo the PDF goes to the Founder; with sendTo it also
 test('invoice links: finance gets a link and the client message waits for approval; no link means no message', async () => {
   const h = harness();
   const [r] = await executeActions(h.deps, ctx('finance'), parse('{"type":"invoice_link","client":{"name":"Chikondi","phone":"0888123456"},"description":"Website deposit","amount":200000,"withPdf":true,"sendTo":"0888123456"}'));
-  assert.equal(r.ok, true); assert.match(r.detail, /awaits the Founder/);
+  assert.equal(r.ok, true); assert.match(r.detail, /waiting for the Founder's approval/);
   assert.equal(h.docs[0].kind, 'invoice'); assert.equal(h.docs[0].paymentLink, 'https://pay.example/c/1');
   const msg = h.store.rows.find((m) => m.number === '265888123456')!;
   assert.match(msg.text, /MWK 200,000\.00/); assert.match(msg.text, /https:\/\/pay\.example\/c\/1/); assert.equal(msg.document_id, 'doc-1'); assert.equal(msg.status, 'pending_approval');
