@@ -142,7 +142,7 @@ function harness(over: Partial<ActionExecDeps> & { founder?: string | null } = {
   const outbox: OutboxDeps = {
     store, now: () => new Date('2026-11-09T08:00:00Z'), founderNumber: () => (over.founder === undefined ? FOUNDER : over.founder),
     transport: { configured: () => true, sendText: async () => ({ id: 'x' }), sendDocument: async () => ({ id: 'x' }) },
-    loadDocument: async () => ({ base64: 'JVBERi0=', fileName: 'x.pdf' }), verifyOutreachLead: async () => 'Lakeview Lodge (lead)', sign: async () => ({ block: '— sig', fingerprint: 'AAAA-BBBB-CCCC-DDDD' }),
+    loadDocument: async () => ({ base64: 'JVBERi0=', fileName: 'x.pdf' }), verifyOutreachLead: async () => 'Lakeview Lodge (lead)', verifyFollowupContact: async () => true, sign: async () => ({ block: '— sig', fingerprint: 'AAAA-BBBB-CCCC-DDDD' }),
     approvals: { create: async (a) => { approvals.push(a); return `abcdef12-0000-4000-8000-00000000000${approvals.length}`; } }, senderLabel: (r) => r, pauseMs: 0,
   };
   const deps: ActionExecDeps = {
