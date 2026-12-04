@@ -216,7 +216,7 @@ export class SupabaseHandoffStore implements HandoffStore {
   }
   expiredRunning(beforeIso: string, limit: number) { return supabaseSelect<Handoff>('organization_handoffs', `select=*&status=eq.running&heartbeat_at=lt.${encodeURIComponent(beforeIso)}&order=heartbeat_at.asc&limit=${limit}`); }
   async quarantineExpired(id: string, beforeIso: string, reason: string) {
-    try { await supabaseUpdate('organization_handoffs', { status: 'failed', error: reason, completed_at: new Date().toISOString() }, `id=eq.${encodeURIComponent(id)}&status=eq.running&heartbeat_at=lt.${encodeURIComponent(beforeIso)}`); return true; }
+    try { await supabaseUpdate('organization_handoffs', { status: 'awaiting_founder', error: reason, completed_at: null }, `id=eq.${encodeURIComponent(id)}&status=eq.running&heartbeat_at=lt.${encodeURIComponent(beforeIso)}`); return true; }
     catch (error) { if (error instanceof Error && /returned no record/.test(error.message)) return false; throw error; }
   }
   async update(id: string, patch: Partial<Handoff>) { await supabaseUpdate('organization_handoffs', patch as Record<string, unknown>, `id=eq.${encodeURIComponent(id)}`); }
@@ -244,7 +244,7 @@ export class InMemoryHandoffStore implements HandoffStore {
   async claim(id: string, claimedAt = new Date().toISOString()) { const r = this.rows.find((x) => x.id === id); if (!r || r.status !== 'queued') return false; r.status = 'running'; r.claimed_at = claimedAt; r.heartbeat_at = claimedAt; return true; }
   async heartbeat(id: string, heartbeatAt: string) { const r = this.rows.find((x) => x.id === id); if (!r || r.status !== 'running') return false; r.heartbeat_at = heartbeatAt; return true; }
   async expiredRunning(beforeIso: string, limit: number) { return this.rows.filter((r) => r.status === 'running' && Boolean(r.heartbeat_at) && r.heartbeat_at! < beforeIso).sort((a, b) => (a.heartbeat_at ?? '').localeCompare(b.heartbeat_at ?? '')).slice(0, limit); }
-  async quarantineExpired(id: string, beforeIso: string, reason: string) { const r = this.rows.find((x) => x.id === id); if (!r || r.status !== 'running' || !r.heartbeat_at || r.heartbeat_at >= beforeIso) return false; r.status = 'failed'; r.error = reason; r.completed_at = new Date().toISOString(); return true; }
+  async quarantineExpired(id: string, beforeIso: string, reason: string) { const r = this.rows.find((x) => x.id === id); if (!r || r.status !== 'running' || !r.heartbeat_at || r.heartbeat_at >= beforeIso) return false; r.status = 'awaiting_founder'; r.error = reason; r.completed_at = null; return true; }
   async update(id: string, patch: Partial<Handoff>) { const r = this.rows.find((x) => x.id === id); if (r) Object.assign(r, patch); }
   async recent(sinceIso: string) { return this.rows.filter((r) => r.created_at >= sinceIso).reverse(); }
   async awaitingFounderDiscoverySince(sinceIso: string, limit: number) { return this.rows.filter((r) => r.status === 'awaiting_founder' && ['lead-discovery-queue-watcher', 'lead-discovery-queue-research-review'].includes(r.source_duty_id ?? '') && r.created_at >= sinceIso).sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, Math.min(500, Math.max(1, Math.floor(limit)))); }
@@ -518,13 +518,13 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
       outcomes.push({ handoffId: stale.id, toAgent: stale.to_agent, status: 'retry', reason, taskId: stale.task_id ?? undefined, roomId: stale.room_id ?? undefined });
       continue;
     }
-    const reason = 'The handoff worker lease expired. The task is marked failed and will not be retried automatically because external side effects may be uncertain. The CEO must verify the recorded outcome before issuing any new attempt; no Founder input is required.';
+    const reason = 'The handoff worker lease expired. The task is paused for Founder review because external side effects may be uncertain. Verify the recorded outcome before authorising any new attempt.';
     if (!(await deps.store.quarantineExpired(stale.id, expiredBefore, reason))) continue;
     if (stale.task_id) {
       try {
         await deps.tasks.advance(stale.task_id, [{
-          status: 'failed',
-          stage: 'complete',
+          status: 'awaiting_founder',
+          stage: 'ceo',
           eventType: 'handoff_worker_lease_expired_safe_hold',
           roleId: 'ceo',
           result: { handoffId: stale.id, roomId: stale.room_id, reason, automaticRetry: false },
@@ -534,7 +534,7 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
       }
     }
     if (stale.room_id) {
-      await deps.store.updateRoom(stale.room_id, { status: 'failed', blocker: reason, closed_at: deps.now().toISOString() });
+      await deps.store.updateRoom(stale.room_id, { status: 'awaiting_founder', blocker: reason, closed_at: null });
       await deps.store.roomEvent(stale.room_id, 'worker_lease_expired', 'ceo', { reason, automaticRetry: false });
     }
     outcomes.push({ handoffId: stale.id, toAgent: stale.to_agent, status: 'waiting', reason, taskId: stale.task_id ?? undefined, roomId: stale.room_id ?? undefined });
