@@ -19,6 +19,12 @@ export interface ActionContext { agent: string; roleId: string; taskId: string |
 
 const fail = (type: string, detail: string): ActionResult => ({ type, ok: false, detail });
 
+function queuedCustomerDetail(status: string, target: string): string {
+  if (status === 'pending_approval') return `Message to ${target} is waiting for the Founder's approval.`;
+  if (status === 'queued') return `Message to ${target} is queued for sending; delivery is not confirmed yet.`;
+  return `Message to ${target} was not queued for delivery (status: ${status}).`;
+}
+
 export async function executeActions(deps: ActionExecDeps, ctx: ActionContext, actions: Action[]): Promise<ActionResult[]> {
   const results: ActionResult[] = [];
   const base = { roleId: ctx.roleId, agent: ctx.agent, taskId: ctx.taskId };
@@ -38,7 +44,7 @@ export async function executeActions(deps: ActionExecDeps, ctx: ActionContext, a
 
       } else if (action.type === 'whatsapp') {
         const r = await queueMessage(deps.outbox, { ...base, to: action.to, text: action.text, purpose: action.purpose, contactLabel: action.contact ?? null, qualifiedProspectFirstContact: ctx.qualifiedProspectFirstContact === true && action.purpose === 'outreach' });
-        results.push(r.status === 'blocked' ? fail('whatsapp', `Not sent to ${maskNumber(action.to)}: ${r.reason}`) : { type: 'whatsapp', ok: true, detail: `Message to ${action.contact ?? maskNumber(action.to)} was queued for autonomous sending; delivery is not confirmed yet.` });
+        results.push(r.status === 'blocked' || r.status === 'failed' ? fail('whatsapp', `Not sent to ${maskNumber(action.to)}: ${r.reason ?? r.status}`) : { type: 'whatsapp', ok: true, detail: queuedCustomerDetail(r.status, action.contact ?? maskNumber(action.to)) });
 
       } else if (action.type === 'document') {
         const doc = await deps.createDocument({ kind: action.kind, client: action.client, items: action.items, subject: action.subject, body: action.body, notes: action.notes, terms: action.terms, validityDays: action.validityDays }, ctx.roleId);
@@ -46,7 +52,7 @@ export async function executeActions(deps: ActionExecDeps, ctx: ActionContext, a
         const review = await toFounder(`${doc.number} prepared for ${action.client.name} (${formatMoney(doc.total_minor)})${flag}. PDF attached for your review.`, doc.id);
         if (action.sendTo) {
           const r = await queueMessage(deps.outbox, { ...base, to: action.sendTo, purpose: 'document', documentId: doc.id, contactLabel: action.client.name, text: action.message ?? `Hello ${action.client.name}, please find your ${action.kind} ${doc.number} attached. Tambala Technologies.` });
-          results.push(r.status === 'blocked' ? fail('document', `${doc.number} created, but not sent: ${r.reason}`) : { type: 'document', ok: true, detail: `${doc.number} created. Sending to ${action.client.name} is queued automatically.${flag}` });
+          results.push(r.status === 'blocked' || r.status === 'failed' ? fail('document', `${doc.number} created, but not sent: ${r.reason ?? r.status}`) : { type: 'document', ok: true, detail: `${doc.number} created. ${queuedCustomerDetail(r.status, action.client.name)}${flag}` });
         } else results.push({ type: 'document', ok: true, detail: `${doc.number} created${review ? ' and sent to the Founder' : ' (Founder WhatsApp number not configured, so find it in Documents)'}.${flag}` });
 
       } else if (action.type === 'invoice_link') {
@@ -61,7 +67,7 @@ export async function executeActions(deps: ActionExecDeps, ctx: ActionContext, a
         const note = created ? '' : ' (this invoice already existed today, so no duplicate was made)';
         if (action.sendTo) {
           const r = await queueMessage(deps.outbox, { ...base, to: action.sendTo, purpose: 'invoice', documentId, contactLabel: action.client.name, text });
-          results.push(r.status === 'blocked' ? fail('invoice_link', `Link created, not sent: ${r.reason}`) : { type: 'invoice_link', ok: true, detail: `Payment link created. Sending to ${action.client.name} is queued automatically.${note}` });
+          results.push(r.status === 'blocked' || r.status === 'failed' ? fail('invoice_link', `Link created, not sent: ${r.reason ?? r.status}`) : { type: 'invoice_link', ok: true, detail: `Payment link created. ${queuedCustomerDetail(r.status, action.client.name)}${note}` });
         } else {
           await toFounder(`Payment link for ${action.client.name} (${formatMoney(invoice.amount_minor)}): ${invoice.link}`, documentId);
           results.push({ type: 'invoice_link', ok: true, detail: `Payment link created and sent to the Founder.${note}` });
