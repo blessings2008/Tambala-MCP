@@ -497,7 +497,7 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
         await deps.store.updateRoom(stale.room_id, { status: 'active', blocker: reason, closed_at: null });
         await deps.store.roomEvent(stale.room_id, 'research_provider_quota_paused', stale.to_role_id, { reason, automaticRetryAfterCooldown: true });
       }
-      outcomes.push({ handoffId: stale.id, toAgent: stale.to_agent, status: 'failed', reason, taskId: stale.task_id ?? undefined, roomId: stale.room_id ?? undefined });
+      outcomes.push({ handoffId: stale.id, toAgent: stale.to_agent, status: 'waiting', reason, taskId: stale.task_id ?? undefined, roomId: stale.room_id ?? undefined });
       continue;
     }
     if (isReadOnlyResearchQueueHandoff(stale) && stale.attempts < MAX_HANDOFF_ATTEMPTS) {
@@ -756,6 +756,23 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
       const stamp = await deps.sign({ roleId: h.to_role_id, kind: 'handoff_result', subjectId: h.id, content: result });
       let stamped = `${result}${actionsText ? `\n\n${actionsText}` : ''}\n\n${stamp.block}`;
       if (h.room_id) await deps.store.roomEvent(h.room_id, 'employee_deliverable_submitted', h.to_role_id, { response: result.slice(0, 8000), actions: actionsText || null });
+      if (autonomousFirstContact && /awaiting Founder approval|waiting for the Founder'?s approval/i.test(actionsText)) {
+        const reason = 'The customer message is prepared and verified, but is waiting for explicit Founder approval before delivery.';
+        await deps.tasks.advance(taskId, [{
+          status: 'awaiting_founder',
+          stage: 'ceo',
+          eventType: 'first_contact_waiting_founder_approval',
+          roleId: 'ceo',
+          result: { handoffId: h.id, roomId: h.room_id, summary: stamped.slice(0, 8000), messageQueued: false, approvalPending: true },
+        }]);
+        await deps.store.update(h.id, { status: 'awaiting_founder', result: stamped.slice(0, 8000), error: reason, completed_at: null });
+        if (h.room_id) {
+          await deps.store.updateRoom(h.room_id, { status: 'awaiting_founder', deliverable: stamped.slice(0, 8000), blocker: reason, closed_at: null });
+          await deps.store.roomEvent(h.room_id, 'founder_approval_required', 'ceo', { taskId, reason, messageQueued: false });
+        }
+        outcomes.push({ handoffId: h.id, toAgent: h.to_agent, status: 'waiting', reason, taskId, roomId: h.room_id ?? undefined });
+        continue;
+      }
       if (h.room_id) {
         await deps.store.updateRoom(h.room_id, { status: 'ready_for_review', deliverable: stamped.slice(0, 8000) });
         await deps.store.roomEvent(h.room_id, 'room_ready_for_review', h.to_role_id, { taskId });
