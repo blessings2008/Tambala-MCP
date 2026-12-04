@@ -32,15 +32,169 @@ export function meetingStatusAfterDueCheck(status: MeetingStatus, scheduledAt: s
   return status === 'scheduled' && Date.parse(scheduledAt) <= now.getTime() ? 'awaiting_confirmation' : status;
 }
 
-export function validateMeetingOutcome(input: { status: MeetingStatus; scheduledAt: string; outcome: MeetingOutcome; notes: string; rescheduledTo?: string }, now: Date = new Date()): void {
-  if (input.status !== 'awaiting_confirmation') throw new Error('Meeting must be awaiting confirmation before an outcome can be recorded.');
-  if (Date.parse(input.scheduledAt) > now.getTime()) throw new Error('The scheduled time has not passed.');
-  if (input.notes.trim().length < 10) throw new Error('Add at least 10 characters of outcome notes.');
+export function validateMeetingOutcome(input: {
+  status: MeetingStatus;
+  scheduledAt: string;
+  outcome: MeetingOutcome;
+  notes: string;
+  rescheduledTo?: string;
+}, now: Date = new Date()): void {
+  if (input.status !== 'awaiting_confirmation') {
+    throw new Error('Meeting must be awaiting confirmation before an outcome can be recorded.');
+  }
+  if (Date.parse(input.scheduledAt) > now.getTime()) {
+    throw new Error('The scheduled time has not passed.');
+  }
+  if (input.notes.trim().length < 10) {
+    throw new Error('Add at least 10 characters of outcome notes.');
+  }
   if (input.outcome === 'rescheduled') {
     const next = input.rescheduledTo ? Date.parse(input.rescheduledTo) : NaN;
-    if (!Number.isFinite(next) || next <= now.getTime()) throw new Error('A rescheduled meeting requires a valid future date/time.');
+    if (!Number.isFinite(next) || next <= now.getTime()) {
+      throw new Error('A rescheduled meeting requires a valid future date/time.');
+    }
   }
 }
+
+function toIso(value: string, label: string): string {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) throw new Error(`${label} must be a valid ISO-8601 date/time.`);
+  return date.toISOString();
+}
+
+async function recordEvent(input: {
+  meetingId: string;
+  eventType: string;
+  fromStatus?: MeetingStatus | null;
+  toStatus: MeetingStatus;
+  actorRoleId?: string | null;
+  details?: Record<string, unknown>;
+}): Promise<void> {
+  await supabaseInsert('organization_meeting_events', {
+    meeting_id: input.meetingId,
+    event_type: input.eventType,
+    from_status: input.fromStatus ?? null,
+    to_status: input.toStatus,
+    actor_role_id: input.actorRoleId ?? null,
+    details: input.details ?? {},
+  });
+}
+
+export async function createOrganizationMeeting(input: {
+  title: string;
+  meetingType?: MeetingType;
+  customerName: string;
+  customerPhone?: string | null;
+  leadId?: string | null;
+  assignedRoleId?: string | null;
+  createdByRoleId: string;
+  scheduledAt: string;
+  timezone?: string;
+  source?: OrganizationMeeting['source'];
+  sourceReference?: string | null;
+}): Promise<OrganizationMeeting> {
+  const scheduledAt = toIso(input.scheduledAt, 'scheduledAt');
+  const row = await supabaseInsert<OrganizationMeeting>('organization_meetings', {
+    id: randomUUID(),
+    title: input.title.trim(),
+    meeting_type: input.meetingType ?? 'call',
+    customer_name: input.customerName.trim(),
+    customer_phone: input.customerPhone?.trim() || null,
+    lead_id: input.leadId ?? null,
+    assigned_role_id: input.assignedRoleId ?? null,
+    created_by_role_id: input.createdByRoleId,
+    scheduled_at: scheduledAt,
+    timezone: input.timezone ?? 'Africa/Blantyre',
+    status: 'scheduled',
+    source: input.source ?? 'manual',
+    source_reference: input.sourceReference ?? null,
+  });
+  await recordEvent({
+    meetingId: row.id,
+    eventType: 'created',
+    toStatus: 'scheduled',
+    actorRoleId: input.createdByRoleId,
+    details: { scheduledAt, timezone: row.timezone, source: row.source },
+  });
+  return row;
+}
+
+export async function listOrganizationMeetings(input: {
+  status?: MeetingStatus;
+  limit?: number;
+  from?: string;
+  to?: string;
+} = {}): Promise<OrganizationMeeting[]> {
+  const limit = Math.max(1, Math.min(100, input.limit ?? 30));
+  const filters = ['select=*', 'order=scheduled_at.asc', `limit=${limit}`];
+  if (input.status) filters.push(`status=eq.${encodeURIComponent(input.status)}`);
+  if (input.from) filters.push(`scheduled_at=gte.${encodeURIComponent(toIso(input.from, 'from'))}`);
+  if (input.to) filters.push(`scheduled_at=lte.${encodeURIComponent(toIso(input.to, 'to'))}`);
+  return supabaseSelect<OrganizationMeeting>('organization_meetings', filters.join('&'));
+}
+
+export async function getOrganizationMeeting(id: string): Promise<OrganizationMeeting | null> {
+  const rows = await supabaseSelect<OrganizationMeeting>(
+    'organization_meetings',
+    `select=*&id=eq.${encodeURIComponent(id)}&limit=1`,
+  );
+  return rows[0] ?? null;
+}
+
+/** A due-time check never confirms attendance; it only moves scheduled -> awaiting_confirmation. */
+export async function markMeetingAwaitingConfirmation(
+  meeting: OrganizationMeeting,
+  now: Date = new Date(),
+): Promise<OrganizationMeeting | null> {
+  if (meetingStatusAfterDueCheck(meeting.status, meeting.scheduled_at, now) !== 'awaiting_confirmation') return null;
+  const updated = await supabaseUpdate<OrganizationMeeting>(
+    'organization_meetings',
+    { status: 'awaiting_confirmation', updated_at: now.toISOString() },
+    `id=eq.${encodeURIComponent(meeting.id)}&status=eq.scheduled&scheduled_at=lte.${encodeURIComponent(now.toISOString())}`,
+  );
+  await recordEvent({
+    meetingId: updated.id,
+    eventType: 'marked_due',
+    fromStatus: 'scheduled',
+    toStatus: 'awaiting_confirmation',
+    details: { scheduledAt: updated.scheduled_at, note: 'Due time passed; attendance still requires human confirmation.' },
+  });
+  return updated;
+}
+
+export async function markDueOrganizationMeetings(now: Date = new Date()): Promise<{
+  checked: number;
+  movedToAwaitingConfirmation: number;
+  meetingIds: string[];
+}> {
+  const due = await supabaseSelect<OrganizationMeeting>(
+    'organization_meetings',
+    `select=*&status=eq.scheduled&scheduled_at=lte.${encodeURIComponent(now.toISOString())}&order=scheduled_at.asc&limit=100`,
+  );
+  const meetingIds: string[] = [];
+  for (const meeting of due) {
+    try {
+      const updated = await markMeetingAwaitingConfirmation(meeting, now);
+      if (updated) meetingIds.push(updated.id);
+    } catch (error) {
+      // Another worker may have claimed it first. Only ignore the expected no-row race.
+      if (!(error instanceof Error) || !/returned no record/.test(error.message)) throw error;
+    }
+  }
+  return { checked: due.length, movedToAwaitingConfirmation: meetingIds.length, meetingIds };
+}
+
+export async function confirmOrganizationMeetingOutcome(input: {
+  meetingId: string;
+  outcome: MeetingOutcome;
+  confirmedByRoleId: string;
+  notes: string;
+  rescheduledTo?: string;
+  evidence?: Array<{ type: string; reference: string; note?: string }>;
+  now?: Date;
+}): Promise<OrganizationMeeting> {
+  const current = await getOrganizationMeeting(input.meetingId);
+  if (!current) throw new Error('Meeting was not found.');
   const now = input.now ?? new Date();
   validateMeetingOutcome({
     status: current.status,
@@ -51,6 +205,28 @@ export function validateMeetingOutcome(input: { status: MeetingStatus; scheduled
   }, now);
   const notes = input.notes.trim();
   const rescheduledTo = input.outcome === 'rescheduled'
-    ? requireFutureOrValidIso(input.rescheduledTo ?? '', 'rescheduledTo')
+    ? toIso(input.rescheduledTo ?? '', 'rescheduledTo')
     : null;
-
+  const updated = await supabaseUpdate<OrganizationMeeting>(
+    'organization_meetings',
+    {
+      status: input.outcome,
+      outcome_notes: notes,
+      confirmation_evidence: input.evidence ?? [],
+      confirmed_by_role_id: input.confirmedByRoleId,
+      confirmed_at: now.toISOString(),
+      rescheduled_to: rescheduledTo,
+      updated_at: now.toISOString(),
+    },
+    `id=eq.${encodeURIComponent(input.meetingId)}&status=eq.awaiting_confirmation`,
+  );
+  await recordEvent({
+    meetingId: updated.id,
+    eventType: input.outcome,
+    fromStatus: 'awaiting_confirmation',
+    toStatus: input.outcome,
+    actorRoleId: input.confirmedByRoleId,
+    details: { notes, evidence: input.evidence ?? [], rescheduledTo },
+  });
+  return updated;
+}
