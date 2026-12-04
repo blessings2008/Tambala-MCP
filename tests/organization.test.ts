@@ -203,7 +203,7 @@ test('department and business-unit leads cannot execute financial transactions',
   }
 });
 
-test('financial transaction authority is delegated to the CEO role', () => {
+test('financial transaction authority remains with the Founder; CEO requires Founder approval', () => {
   const founderResult = authorizeOrganizationalAction({
     actorRole: role('founder'),
     action: 'execute_financial_transaction',
@@ -213,16 +213,16 @@ test('financial transaction authority is delegated to the CEO role', () => {
     action: 'execute_financial_transaction',
   });
 
-  assert.equal(founderResult.allowed, false);
-  assert.equal(founderResult.requiresApproval, true);
-  assert.equal(founderResult.requiredAuthority, 'ceo');
-  assert.equal(ceoResult.allowed, true);
-  assert.equal(ceoResult.requiresApproval, false);
+  assert.equal(founderResult.allowed, true);
+  assert.equal(founderResult.requiresApproval, false);
+  assert.equal(ceoResult.allowed, false);
+  assert.equal(ceoResult.requiresApproval, true);
+  assert.equal(ceoResult.requiredAuthority, 'founder');
 });
 
 
 
-test('all restricted actions are directly delegated to the CEO', () => {
+test('restricted actions are delegated to the CEO except money, which remains Founder-controlled', () => {
   const restrictedActions = [
     'launch_major_venture',
     'commit_material_funds',
@@ -234,8 +234,10 @@ test('all restricted actions are directly delegated to the CEO', () => {
 
   for (const action of restrictedActions) {
     const delegated = authorizeOrganizationalAction({ actorRole: role('ceo'), action });
-    assert.equal(delegated.allowed, true, `CEO should have delegated authority for ${action}.`);
-    assert.equal(delegated.requiresApproval, false, `${action} should not need Founder input.`);
+    const founderControlled = action === 'commit_material_funds' || action === 'execute_financial_transaction';
+    assert.equal(delegated.allowed, !founderControlled, `Unexpected CEO authority for ${action}.`);
+    assert.equal(delegated.requiresApproval, founderControlled, `Founder approval rule mismatch for ${action}.`);
+    if (founderControlled) assert.equal(delegated.requiredAuthority, 'founder');
   }
 });
 
@@ -248,14 +250,15 @@ test('Founder retains direct override without creating approval requests', () =>
   assert.equal(result.requiresApproval, false);
 });
 
-test('non-CEO roles cannot use CEO-reserved actions without a valid CEO approval', () => {
+test('CEO authority does not override Founder control of material funds', () => {
   const result = authorizeOrganizationalAction({
-    actorRole: role('founder'),
+    actorRole: role('ceo'),
     action: 'commit_material_funds',
+    approval: { authority: 'ceo', approved: true, approvalId: 'approval-ceo-001' },
   });
   assert.equal(result.allowed, false);
   assert.equal(result.requiresApproval, true);
-  assert.equal(result.requiredAuthority, 'ceo');
+  assert.equal(result.requiredAuthority, 'founder');
 });
 
 test('every department has an accountable lead connected to its reporting structure', () => {
