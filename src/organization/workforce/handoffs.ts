@@ -555,13 +555,13 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
       const currentStatus = await deps.tasks.getStatus(waiting.task_id);
       if (
         currentStatus &&
-        currentStatus !== 'failed' &&
-        isAllowedOrganizationTaskTransition(currentStatus, 'failed')
+        currentStatus !== 'awaiting_founder' &&
+        isAllowedOrganizationTaskTransition(currentStatus, 'awaiting_founder')
       ) {
         await deps.tasks.advance(waiting.task_id, [{
-          status: 'failed',
-          stage: 'complete',
-          eventType: 'handoff_worker_lease_expired_reconciled_to_failed',
+          status: 'awaiting_founder',
+          stage: 'founder',
+          eventType: 'handoff_worker_lease_expired_reconciled',
           roleId: 'ceo',
           result: {
             handoffId: waiting.id,
@@ -572,7 +572,8 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
           },
         }]);
         if (waiting.room_id) {
-          await deps.store.roomEvent(waiting.room_id, 'parent_task_reconciled_to_safe_failure', 'ceo', {
+          await deps.store.updateRoom(waiting.room_id, { status: 'awaiting_founder', blocker: waiting.error, closed_at: null });
+          await deps.store.roomEvent(waiting.room_id, 'parent_task_reconciled_to_founder_review', 'ceo', {
             taskId: waiting.task_id,
             fromStatus: currentStatus,
             automaticRetry: false,
