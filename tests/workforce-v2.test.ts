@@ -398,7 +398,7 @@ test('approved-prospect first-contact handoffs wait for explicit Founder message
       if (agent === 'orchestrator') return `DECISION: ACCEPT\nThe verified WhatsApp action was queued.`;
       return `Prepared a personalised introduction.\n\nACTIONS:\n{"type":"whatsapp","to":"+265888123456","purpose":"outreach","text":"Hello AgriTrust team."}`;
     },
-    actions: { run: async () => 'Actions:\n✔ whatsapp: message is waiting for the Founder's approval.' },
+    actions: { run: async () => 'Actions:\n✔ whatsapp: message is awaiting Founder approval.' },
   });
   await queueHandoff(store, {
     fromRoleId: 'ceo',
