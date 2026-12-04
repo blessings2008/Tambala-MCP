@@ -948,6 +948,9 @@ async function autoRespondToCustomer(input: {
   message: import('./message-store.js').MessageRow;
   serviceTicket: string | null;
 }): Promise<void> {
+  // Founder-controlled kill switch for contextual customer auto-replies.
+  // Inbound messages continue to be logged and routed; only automatic customer replies stop.
+  if (process.env.WHATSAPP_CUSTOMER_AUTO_REPLY_ENABLED?.trim().toLowerCase() === 'false') return;
   if (!dbConfigured()) return;
   const text = input.text.trim();
   if (!text || /^\[Incoming (?:image|video|document|audio|sticker|location|contact)/i.test(text)) return;
