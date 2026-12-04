@@ -177,7 +177,7 @@ test('every routed agent has a directory entry, prompt rules and bounded runtime
   const { AGENT_PROMPT_RULES } = await import('../src/services/ai/rules.js');
   const { getAgentLimitInfo } = await import('../src/services/ai/limits.js');
   const expectedAgents = [
-    'orchestrator', 'outreach', 'followup', 'research', 'marketing', 'content',
+    'orchestrator', 'outreach', 'followup', 'research', 'marketing', 'content', 'automation',
     'finance', 'payments', 'engineering', 'strategy', 'product', 'security',
     'operations', 'people', 'legal', 'procurement', 'executive', 'rnd', 'governance',
   ].sort();
