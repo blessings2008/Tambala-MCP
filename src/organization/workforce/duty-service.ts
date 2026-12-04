@@ -926,7 +926,7 @@ export function productionDeps(store: DutyStore = dutyStore(), now: () => Date =
 
 let running = false;
 /** One duty cycle at a time per process; the database claim protects across processes. */
-export async function runDutiesOnce(opts: { dutyId?: string; force?: boolean; handoffsOnly?: boolean; skipDiscoveryQueue?: boolean } = {}): Promise<{ outcomes: DutyOutcome[]; handoffs: HandoffOutcome[]; messages: SendOutcome[] }> {
+export async function runDutiesOnce(opts: { dutyId?: string; force?: boolean; handoffsOnly?: boolean; skipDiscoveryQueue?: boolean } = {}): Promise<{ outcomes: DutyOutcome[]; dueMeetings: { checked: number; movedToAwaitingConfirmation: number; meetingIds: string[]; unavailable?: boolean }; handoffs: HandoffOutcome[]; messages: SendOutcome[] }> {
   await assertRuntimeActive();
   if (running) throw new Error('A duty cycle is already running.');
   running = true;
