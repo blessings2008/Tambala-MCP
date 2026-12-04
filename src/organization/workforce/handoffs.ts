@@ -756,6 +756,23 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
       const stamp = await deps.sign({ roleId: h.to_role_id, kind: 'handoff_result', subjectId: h.id, content: result });
       let stamped = `${result}${actionsText ? `\n\n${actionsText}` : ''}\n\n${stamp.block}`;
       if (h.room_id) await deps.store.roomEvent(h.room_id, 'employee_deliverable_submitted', h.to_role_id, { response: result.slice(0, 8000), actions: actionsText || null });
+      if (!autonomousFirstContact && isFounderClarificationRequest(result)) {
+        const reason = 'The employee requested a Founder clarification. Work is paused until the Founder provides the missing direction.';
+        await deps.tasks.advance(taskId, [{
+          status: 'awaiting_founder',
+          stage: 'founder',
+          eventType: 'employee_requested_founder_clarification',
+          roleId: h.to_role_id,
+          result: { handoffId: h.id, roomId: h.room_id, summary: stamped.slice(0, 8000), clarification: result.slice(0, 1500) },
+        }]);
+        await deps.store.update(h.id, { status: 'awaiting_founder', result: stamped.slice(0, 8000), error: reason, completed_at: null });
+        if (h.room_id) {
+          await deps.store.updateRoom(h.room_id, { status: 'awaiting_founder', deliverable: stamped.slice(0, 8000), blocker: reason, closed_at: null });
+          await deps.store.roomEvent(h.room_id, 'clarification_requested', h.to_role_id, { taskId, clarification: result.slice(0, 1500) });
+        }
+        outcomes.push({ handoffId: h.id, toAgent: h.to_agent, status: 'waiting', reason, taskId, roomId: h.room_id ?? undefined });
+        continue;
+      }
       if (autonomousFirstContact && /awaiting Founder approval|waiting for the Founder'?s approval/i.test(actionsText)) {
         const reason = 'The customer message is prepared and verified, but is waiting for explicit Founder approval before delivery.';
         await deps.tasks.advance(taskId, [{
