@@ -137,7 +137,8 @@ export function validateDiscoveryQueueDeliverable(contextSummary: string | null,
   const gapsEnd = gapsTail.search(/\n\s*\*{0,2}recommendation\b/i);
   const gapsSection = gapsTail.slice(0, gapsEnd < 0 ? undefined : gapsEnd).replace(/[\s*:*-]/g, '');
   if (gapsSection.length < 3) return { ok: false, reason: 'The report must state the remaining verification gaps or explicitly say none were identified.' };
-  const recommendation = extractDiscoveryRecommendation(text, name);
+  const recommendation = extractDiscoveryRecommendation(text, name)
+    ?? (coreNameMatch && contactIdentityMatch ? extractDiscoveryRecommendation(text, nameParts.slice(0, 2).join(' ')) : null);
   if (!recommendation) return { ok: false, reason: 'The report must end with one explicit QUALIFY, INVESTIGATE, or REJECT recommendation.' };
   if (recommendation === 'QUALIFY' && (String(prospect.verification_status ?? '').toLowerCase() !== 'verified' || phones.length === 0 || !hasPhone)) {
     return { ok: false, reason: 'QUALIFY requires a verified prospect record and at least one supplied public WhatsApp phone number reproduced in the contact-evidence section.' };
@@ -216,7 +217,7 @@ export class SupabaseHandoffStore implements HandoffStore {
   }
   expiredRunning(beforeIso: string, limit: number) { return supabaseSelect<Handoff>('organization_handoffs', `select=*&status=eq.running&heartbeat_at=lt.${encodeURIComponent(beforeIso)}&order=heartbeat_at.asc&limit=${limit}`); }
   async quarantineExpired(id: string, beforeIso: string, reason: string) {
-    try { await supabaseUpdate('organization_handoffs', { status: 'failed', error: reason, completed_at: new Date().toISOString() }, `id=eq.${encodeURIComponent(id)}&status=eq.running&heartbeat_at=lt.${encodeURIComponent(beforeIso)}`); return true; }
+    try { await supabaseUpdate('organization_handoffs', { status: 'awaiting_founder', error: reason, completed_at: null }, `id=eq.${encodeURIComponent(id)}&status=eq.running&heartbeat_at=lt.${encodeURIComponent(beforeIso)}`); return true; }
     catch (error) { if (error instanceof Error && /returned no record/.test(error.message)) return false; throw error; }
   }
   async update(id: string, patch: Partial<Handoff>) { await supabaseUpdate('organization_handoffs', patch as Record<string, unknown>, `id=eq.${encodeURIComponent(id)}`); }
@@ -244,7 +245,7 @@ export class InMemoryHandoffStore implements HandoffStore {
   async claim(id: string, claimedAt = new Date().toISOString()) { const r = this.rows.find((x) => x.id === id); if (!r || r.status !== 'queued') return false; r.status = 'running'; r.claimed_at = claimedAt; r.heartbeat_at = claimedAt; return true; }
   async heartbeat(id: string, heartbeatAt: string) { const r = this.rows.find((x) => x.id === id); if (!r || r.status !== 'running') return false; r.heartbeat_at = heartbeatAt; return true; }
   async expiredRunning(beforeIso: string, limit: number) { return this.rows.filter((r) => r.status === 'running' && Boolean(r.heartbeat_at) && r.heartbeat_at! < beforeIso).sort((a, b) => (a.heartbeat_at ?? '').localeCompare(b.heartbeat_at ?? '')).slice(0, limit); }
-  async quarantineExpired(id: string, beforeIso: string, reason: string) { const r = this.rows.find((x) => x.id === id); if (!r || r.status !== 'running' || !r.heartbeat_at || r.heartbeat_at >= beforeIso) return false; r.status = 'failed'; r.error = reason; r.completed_at = new Date().toISOString(); return true; }
+  async quarantineExpired(id: string, beforeIso: string, reason: string) { const r = this.rows.find((x) => x.id === id); if (!r || r.status !== 'running' || !r.heartbeat_at || r.heartbeat_at >= beforeIso) return false; r.status = 'awaiting_founder'; r.error = reason; r.completed_at = null; return true; }
   async update(id: string, patch: Partial<Handoff>) { const r = this.rows.find((x) => x.id === id); if (r) Object.assign(r, patch); }
   async recent(sinceIso: string) { return this.rows.filter((r) => r.created_at >= sinceIso).reverse(); }
   async awaitingFounderDiscoverySince(sinceIso: string, limit: number) { return this.rows.filter((r) => r.status === 'awaiting_founder' && ['lead-discovery-queue-watcher', 'lead-discovery-queue-research-review'].includes(r.source_duty_id ?? '') && r.created_at >= sinceIso).sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, Math.min(500, Math.max(1, Math.floor(limit)))); }
@@ -408,6 +409,7 @@ function confirmsQueuedOrSentAction(value: string): boolean {
 /** Each delegation runs in an isolated, durable room. A room closes only after its deliverable is accepted. */
 export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<HandoffOutcome[]> {
   const outcomes: HandoffOutcome[] = [];
+  const quarantinedThisPass = new Set<string>();
   const since = new Date(deps.now().getTime() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const [recent, founderDiscoveryReviews] = await Promise.all([
     deps.store.recent(since),
@@ -497,7 +499,7 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
         await deps.store.updateRoom(stale.room_id, { status: 'active', blocker: reason, closed_at: null });
         await deps.store.roomEvent(stale.room_id, 'research_provider_quota_paused', stale.to_role_id, { reason, automaticRetryAfterCooldown: true });
       }
-      outcomes.push({ handoffId: stale.id, toAgent: stale.to_agent, status: 'failed', reason, taskId: stale.task_id ?? undefined, roomId: stale.room_id ?? undefined });
+      outcomes.push({ handoffId: stale.id, toAgent: stale.to_agent, status: 'waiting', reason, taskId: stale.task_id ?? undefined, roomId: stale.room_id ?? undefined });
       continue;
     }
     if (isReadOnlyResearchQueueHandoff(stale) && stale.attempts < MAX_HANDOFF_ATTEMPTS) {
@@ -518,13 +520,14 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
       outcomes.push({ handoffId: stale.id, toAgent: stale.to_agent, status: 'retry', reason, taskId: stale.task_id ?? undefined, roomId: stale.room_id ?? undefined });
       continue;
     }
-    const reason = 'The handoff worker lease expired. The task is marked failed and will not be retried automatically because external side effects may be uncertain. The CEO must verify the recorded outcome before issuing any new attempt; no Founder input is required.';
+    const reason = 'The handoff worker lease expired. The task is paused for Founder review because external side effects may be uncertain. Verify the recorded outcome before authorising any new attempt.';
     if (!(await deps.store.quarantineExpired(stale.id, expiredBefore, reason))) continue;
+    quarantinedThisPass.add(stale.id);
     if (stale.task_id) {
       try {
         await deps.tasks.advance(stale.task_id, [{
-          status: 'failed',
-          stage: 'complete',
+          status: 'awaiting_founder',
+          stage: 'ceo',
           eventType: 'handoff_worker_lease_expired_safe_hold',
           roleId: 'ceo',
           result: { handoffId: stale.id, roomId: stale.room_id, reason, automaticRetry: false },
@@ -534,7 +537,7 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
       }
     }
     if (stale.room_id) {
-      await deps.store.updateRoom(stale.room_id, { status: 'failed', blocker: reason, closed_at: deps.now().toISOString() });
+      await deps.store.updateRoom(stale.room_id, { status: 'awaiting_founder', blocker: reason, closed_at: null });
       await deps.store.roomEvent(stale.room_id, 'worker_lease_expired', 'ceo', { reason, automaticRetry: false });
     }
     outcomes.push({ handoffId: stale.id, toAgent: stale.to_agent, status: 'waiting', reason, taskId: stale.task_id ?? undefined, roomId: stale.room_id ?? undefined });
@@ -546,18 +549,19 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
     if (
       waiting.status === 'awaiting_founder' &&
       waiting.task_id &&
-      waiting.error?.includes('handoff worker lease expired')
+      !quarantinedThisPass.has(waiting.id) &&
+      /handoff worker lease expired|worker stopped reporting heartbeats/i.test(waiting.error ?? '')
     ) {
       const currentStatus = await deps.tasks.getStatus(waiting.task_id);
       if (
         currentStatus &&
-        currentStatus !== 'failed' &&
-        isAllowedOrganizationTaskTransition(currentStatus, 'failed')
+        currentStatus !== 'awaiting_founder' &&
+        isAllowedOrganizationTaskTransition(currentStatus, 'awaiting_founder')
       ) {
         await deps.tasks.advance(waiting.task_id, [{
-          status: 'failed',
-          stage: 'complete',
-          eventType: 'handoff_worker_lease_expired_reconciled_to_failed',
+          status: 'awaiting_founder',
+          stage: 'founder',
+          eventType: 'handoff_worker_lease_expired_reconciled',
           roleId: 'ceo',
           result: {
             handoffId: waiting.id,
@@ -568,7 +572,8 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
           },
         }]);
         if (waiting.room_id) {
-          await deps.store.roomEvent(waiting.room_id, 'parent_task_reconciled_to_safe_failure', 'ceo', {
+          await deps.store.updateRoom(waiting.room_id, { status: 'awaiting_founder', blocker: waiting.error, closed_at: null });
+          await deps.store.roomEvent(waiting.room_id, 'parent_task_reconciled_to_founder_review', 'ceo', {
             taskId: waiting.task_id,
             fromStatus: currentStatus,
             automaticRetry: false,
@@ -580,7 +585,7 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
     if (!/whatsapp[\s\-\u2010-\u2015]*registered/i.test(waiting.result ?? '')) continue;
     await deps.store.update(waiting.id, {
       status: 'queued',
-      error: 'System resumed: the shared outbox verifies WhatsApp registration; Founder confirmation is not required.',
+      error: 'System resumed: the shared outbox verifies WhatsApp registration; the customer message still requires Founder approval.',
       completed_at: null,
     });
     if (waiting.room_id) {
@@ -729,8 +734,8 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
         continue;
       }
       let actionsText = '';
-      // This deterministic, CEO-authorised first-contact path enters the
-      // autonomous WhatsApp outbox. All other actions wait for CEO acceptance below.
+      // This deterministic first-contact path enters the Founder approval-gated
+      // WhatsApp outbox. All other actions wait for CEO acceptance below.
       if (autonomousFirstContact) {
         actionsText = await deps.actions.run({ agent, roleId: h.to_role_id, taskId, qualifiedProspectFirstContact: true }, acted.actions, acted.rejected);
         if (leaseLost) {
@@ -750,20 +755,54 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
         outcomes.push({ handoffId: h.id, toAgent: h.to_agent, status: 'failed', reason, taskId, roomId: h.room_id ?? undefined });
         continue;
       }
-      if (autonomousFirstContact && !confirmsQueuedOrSentAction(actionsText)) {
-        throw new Error('The WhatsApp action did not confirm a queued or sent result; no first-contact message is recorded as complete.');
+      const pendingFounderApproval = /awaiting Founder approval|waiting for the Founder'?s approval/i.test(actionsText);
+      if (autonomousFirstContact && !confirmsQueuedOrSentAction(actionsText) && !pendingFounderApproval) {
+        throw new Error('The WhatsApp action did not confirm a queued, sent, or Founder-approval-pending result; no first-contact message is recorded as complete.');
       }
       const stamp = await deps.sign({ roleId: h.to_role_id, kind: 'handoff_result', subjectId: h.id, content: result });
       let stamped = `${result}${actionsText ? `\n\n${actionsText}` : ''}\n\n${stamp.block}`;
       if (h.room_id) await deps.store.roomEvent(h.room_id, 'employee_deliverable_submitted', h.to_role_id, { response: result.slice(0, 8000), actions: actionsText || null });
+      if (!autonomousFirstContact && isFounderClarificationRequest(result)) {
+        const reason = 'The employee requested a Founder clarification. Work is paused until the Founder provides the missing direction.';
+        await deps.tasks.advance(taskId, [{
+          status: 'awaiting_founder',
+          stage: 'founder',
+          eventType: 'employee_requested_founder_clarification',
+          roleId: h.to_role_id,
+          result: { handoffId: h.id, roomId: h.room_id, summary: stamped.slice(0, 8000), clarification: result.slice(0, 1500) },
+        }]);
+        await deps.store.update(h.id, { status: 'awaiting_founder', result: stamped.slice(0, 8000), error: reason, completed_at: null });
+        if (h.room_id) {
+          await deps.store.updateRoom(h.room_id, { status: 'awaiting_founder', deliverable: stamped.slice(0, 8000), blocker: reason, closed_at: null });
+          await deps.store.roomEvent(h.room_id, 'clarification_requested', h.to_role_id, { taskId, clarification: result.slice(0, 1500) });
+        }
+        outcomes.push({ handoffId: h.id, toAgent: h.to_agent, status: 'waiting', reason, taskId, roomId: h.room_id ?? undefined });
+        continue;
+      }
+      if (autonomousFirstContact && /awaiting Founder approval|waiting for the Founder'?s approval/i.test(actionsText)) {
+        const reason = 'The customer message is prepared and verified, but is waiting for explicit Founder approval before delivery.';
+        await deps.tasks.advance(taskId, [{
+          status: 'awaiting_founder',
+          stage: 'ceo',
+          eventType: 'first_contact_waiting_founder_approval',
+          roleId: 'ceo',
+          result: { handoffId: h.id, roomId: h.room_id, summary: stamped.slice(0, 8000), messageQueued: false, approvalPending: true },
+        }]);
+        await deps.store.update(h.id, { status: 'awaiting_founder', result: stamped.slice(0, 8000), error: reason, completed_at: null });
+        if (h.room_id) {
+          await deps.store.updateRoom(h.room_id, { status: 'awaiting_founder', deliverable: stamped.slice(0, 8000), blocker: reason, closed_at: null });
+          await deps.store.roomEvent(h.room_id, 'founder_approval_required', 'ceo', { taskId, reason, messageQueued: false });
+        }
+        outcomes.push({ handoffId: h.id, toAgent: h.to_agent, status: 'waiting', reason, taskId, roomId: h.room_id ?? undefined });
+        continue;
+      }
       if (h.room_id) {
         await deps.store.updateRoom(h.room_id, { status: 'ready_for_review', deliverable: stamped.slice(0, 8000) });
         await deps.store.roomEvent(h.room_id, 'room_ready_for_review', h.to_role_id, { taskId });
       }
-      // The approved first-contact is executed deterministically through the shared outbox.
-      // Once that outbox returns an explicit positive queued/sent result, the action itself is
-      // the acceptance evidence. Do not ask the LLM reviewer to re-interpret it or demand a
-      // second JSON block in the employee's prose; that created false failures after enqueue.
+      // The first-contact path is executed deterministically through the shared outbox.
+      // A pending Founder approval is recorded as awaiting_founder above; only a genuinely
+      // queued or sent result can complete this handoff. Never infer customer delivery.
       if (autonomousFirstContact && confirmsQueuedOrSentAction(actionsText)) {
         await deps.tasks.advance(taskId, [
           { status: 'returned_to_ceo', stage: 'review', eventType: 'department_work_returned', roleId: h.to_role_id, result: { handoffId: h.id, roomId: h.room_id, summary: stamped.slice(0, 8000), outboxConfirmed: true } },

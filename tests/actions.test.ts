@@ -142,7 +142,7 @@ function harness(over: Partial<ActionExecDeps> & { founder?: string | null } = {
   const outbox: OutboxDeps = {
     store, now: () => new Date('2026-11-09T08:00:00Z'), founderNumber: () => (over.founder === undefined ? FOUNDER : over.founder),
     transport: { configured: () => true, sendText: async () => ({ id: 'x' }), sendDocument: async () => ({ id: 'x' }) },
-    loadDocument: async () => ({ base64: 'JVBERi0=', fileName: 'x.pdf' }), verifyOutreachLead: async () => 'Lakeview Lodge (lead)', sign: async () => ({ block: '— sig', fingerprint: 'AAAA-BBBB-CCCC-DDDD' }),
+    loadDocument: async () => ({ base64: 'JVBERi0=', fileName: 'x.pdf' }), verifyOutreachLead: async () => 'Lakeview Lodge (lead)', verifyFollowupContact: async () => true, sign: async () => ({ block: '— sig', fingerprint: 'AAAA-BBBB-CCCC-DDDD' }),
     approvals: { create: async (a) => { approvals.push(a); return `abcdef12-0000-4000-8000-00000000000${approvals.length}`; } }, senderLabel: (r) => r, pauseMs: 0,
   };
   const deps: ActionExecDeps = {
@@ -159,7 +159,7 @@ const parse = (...lines: string[]) => parseActions(`ACTIONS:\n${lines.join('\n')
 test('a whatsapp action waits for approval, and an unauthorised role is refused', async () => {
   const h = harness();
   const [r] = await executeActions(h.deps, ctx('outreach'), parse(WA));
-  assert.equal(r.ok, true); assert.match(r.detail, /awaiting Founder approval/);
+  assert.equal(r.ok, true); assert.match(r.detail, /waiting for the Founder's approval/);
   assert.equal(h.store.rows.filter((m) => m.number === '265888123456')[0].status, 'pending_approval');
   const [denied] = await executeActions(h.deps, ctx('security'), parse(WA));
   assert.equal(denied.ok, false); assert.match(denied.detail, /not allowed/);
@@ -172,7 +172,7 @@ test('first-contact outreach action waits for Founder approval', async () => {
   const outreach = parse(WA.replace('"purpose":"followup"', '"purpose":"outreach"'));
   const [r] = await executeActions(h.deps, ctx('outreach'), outreach);
   assert.equal(r.ok, true);
-  assert.match(r.detail, /awaiting Founder approval/i);
+  assert.match(r.detail, /waiting for the Founder's approval/i);
   assert.doesNotMatch(r.detail, /queued for sending/i);
   assert.equal(h.store.rows.find((m) => m.number === '265888123456')?.status, 'pending_approval');
 });
@@ -192,7 +192,7 @@ test('documents: without sendTo the PDF goes to the Founder; with sendTo it also
   assert.equal(a.ok, true); assert.match(a.detail, /sent to the Founder/);
   const toFounder = h.store.rows.find((m) => m.document_id === 'doc-1')!; assert.equal(toFounder.number, FOUNDER); assert.equal(toFounder.status, 'queued');
   const [b] = await executeActions(h.deps, ctx('outreach'), parse('{"type":"document","kind":"quotation","client":{"name":"Lakeview Lodge"},"items":[{"description":"Logo","quantity":1,"unitPrice":150000}],"sendTo":"0888123456"}'));
-  assert.equal(b.ok, true); assert.match(b.detail, /awaits the Founder/); assert.match(b.detail, /custom-priced/);
+  assert.equal(b.ok, true); assert.match(b.detail, /waiting for the Founder's approval/); assert.match(b.detail, /custom-priced/);
   const toClient = h.store.rows.find((m) => m.number === '265888123456')!; assert.equal(toClient.status, 'pending_approval'); assert.equal(toClient.document_id, 'doc-2');
   const [c] = await executeActions(h.deps, ctx('marketing'), parse('{"type":"document","kind":"letter","client":{"name":"A"},"body":"Hello there","sendTo":"0888123456"}'));
   assert.equal(c.ok, false); assert.match(c.detail, /may create documents but not send/);
@@ -204,7 +204,7 @@ test('documents: without sendTo the PDF goes to the Founder; with sendTo it also
 test('invoice links: finance gets a link and the client message waits for approval; no link means no message', async () => {
   const h = harness();
   const [r] = await executeActions(h.deps, ctx('finance'), parse('{"type":"invoice_link","client":{"name":"Chikondi","phone":"0888123456"},"description":"Website deposit","amount":200000,"withPdf":true,"sendTo":"0888123456"}'));
-  assert.equal(r.ok, true); assert.match(r.detail, /awaits the Founder/);
+  assert.equal(r.ok, true); assert.match(r.detail, /waiting for the Founder's approval/);
   assert.equal(h.docs[0].kind, 'invoice'); assert.equal(h.docs[0].paymentLink, 'https://pay.example/c/1');
   const msg = h.store.rows.find((m) => m.number === '265888123456')!;
   assert.match(msg.text, /MWK 200,000\.00/); assert.match(msg.text, /https:\/\/pay\.example\/c\/1/); assert.equal(msg.document_id, 'doc-1'); assert.equal(msg.status, 'pending_approval');

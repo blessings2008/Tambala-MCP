@@ -20,8 +20,9 @@ const NON_SECURITY_WORKFLOW_BLOCKS: RegExp[] = [
   /DECISION:\s*(?:REVISION_REQUIRED|FOUNDER_INPUT_REQUIRED)/i,
   /employee omitted the required SELF_REVIEW/i,
   /maximum of \d+ attempts reached/i,
-  /handoff worker lease expired|worker stopped reporting heartbeats/i,
+
   /same message was already prepared or sent to this number/i,
+  /HTTP 429|rate limit exceeded|too many requests|free-models-per-day/i,
 ];
 
 export function isNonSecurityWorkflowBlock(message: string): boolean {

@@ -35,9 +35,9 @@ export interface OutboxDeps {
 export interface QueueInput {
   to: string; text: string; purpose: Purpose; roleId: string; agent: string;
   documentId?: string | null; taskId?: string | null; contactLabel?: string | null;
-  /** Founder-originated messages are tagged for audit; customer messages use the autonomous policy. */
+  /** Founder-originated messages are tagged for audit; every customer message requires persisted Founder approval. */
   founderApproved?: boolean;
-  /** Server-only provenance from the qualified-prospect handoff; verification still runs before autonomous delivery. */
+  /** Server-only provenance from the qualified-prospect handoff; CRM and WhatsApp verification still run before approval is requested. */
   qualifiedProspectFirstContact?: boolean;
 }
 export interface QueueResult { id: string; status: MessageRow['status']; reason?: string; approvalId?: string | null }
@@ -122,12 +122,46 @@ export async function queueMessage(deps: OutboxDeps, input: QueueInput): Promise
   }
 
   if (input.founderApproved && input.roleId === 'founder') {
-    await deps.store.update(row.id, { ...patch, status: 'queued' });
+    await deps.store.update(row.id, { ...patch, status: 'queued', approval_id: null, reason: null });
     return { id: row.id, status: 'queued' };
   }
 
-  await deps.store.update(row.id, { ...patch, status: 'queued', approval_id: null, reason: null });
-  return { id: row.id, status: 'queued' };
+  let approvalId: string | null = null;
+  try {
+    approvalId = await deps.approvals.create({
+      actionType: 'send_whatsapp_message',
+      summary: `Customer WhatsApp message to ${verifiedContactLabel || to}`,
+      requestedByRoleId: input.roleId,
+      riskLevel: 'low',
+      taskId: input.taskId ?? null,
+      content: text,
+      subjectType: 'outbox_message',
+      subjectId: row.id,
+    });
+    if (!approvalId) throw new Error('Approval service did not return an approval ID.');
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'Founder approval could not be created.';
+    await deps.store.update(row.id, { ...patch, status: 'failed', reason: `Founder approval request could not be created: ${reason}` });
+    return { id: row.id, status: 'failed', reason: `Founder approval request could not be created: ${reason}` };
+  }
+
+  await deps.store.update(row.id, { ...patch, status: 'pending_approval', approval_id: approvalId, reason: null });
+  const approvalCode = approvalId.replace(/-/g, '').slice(0, 6).toLowerCase();
+  const founderNumber = deps.founderNumber();
+  if (founderNumber) {
+    const noticeText = `Founder approval required for a customer WhatsApp message to ${verifiedContactLabel || to}. Reply YES ${approvalCode} to approve or NO ${approvalCode} to reject.\n\n${text}`;
+    const notice = await deps.store.add({
+      direction: 'out', number: founderNumber, audience: 'founder', purpose: 'notify_founder',
+      from_role_id: input.roleId, text: noticeText, document_id: null, approval_id: approvalId,
+      status: 'queued', reason: null, provider_message_id: null, attempts: 0,
+      task_id: input.taskId ?? null, signature: stamp.fingerprint, contact_label: verifiedContactLabel,
+      created_at: now.toISOString(), sent_at: null,
+    });
+    await deps.store.update(notice.id, {
+      text: `[${deps.senderLabel(input.roleId)}]\n${noticeText}\n\n${stamp.block}`,
+    });
+  }
+  return { id: row.id, status: 'pending_approval', approvalId };
 }
 
 /** Looks for an earlier identical message, ignoring the row we just added. */
@@ -161,7 +195,11 @@ export async function processOutbox(deps: OutboxDeps, max = 10): Promise<SendOut
     if (!row.number) { await deps.store.update(row.id, { status: 'failed', claimed_at: null, reason: 'No destination number is available.' }); out.push({ id: row.id, status: 'failed', reason: 'No destination number is available.' }); continue; }
     if (!deps.transport.configured()) { await wait('WhatsApp is not configured yet.'); continue; }
     if (row.audience === 'client') {
-      // Autonomous client delivery is permitted only through the validated queue path.
+      // Legacy or manually inserted queue rows must never bypass the persisted Founder approval.
+      if (row.from_role_id !== 'founder' && !row.approval_id) {
+        await wait('Founder approval record is missing; customer delivery is held for review.');
+        continue;
+      }
       if (blocked.has(row.number)) { await deps.store.update(row.id, { status: 'blocked', claimed_at: null, reason: 'This number opted out before the message was sent.' }); out.push({ id: row.id, status: 'blocked' }); continue; }
       if (!sendWindowOpen(now)) { await wait('Outside the sending window (Mon-Sat 07:30-19:30). It will go out when the window opens.'); continue; }
       const cooldownMs = Math.max(0, deps.cooldownMs ?? deps.pauseMs ?? 0);

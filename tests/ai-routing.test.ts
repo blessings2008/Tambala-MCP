@@ -166,6 +166,7 @@ test('targeted Research Groq recovery overrides legacy OpenRouter routing withou
     process.env.TAMBALA_RESEARCH_FORCE_GROQ = 'true';
     process.env.TAMBALA_RESEARCH_API_KEY = 'research-groq-secret';
     process.env.TAMBALA_RESEARCH_MODEL = 'openai/gpt-oss-20b';
+    process.env.TAMBALA_OUTREACH_API_KEY = 'outreach-groq-secret';
     const config = getAgentRuntimeConfig('research');
     assert.equal(config.provider, 'groq');
     assert.equal(config.baseURL, 'https://api.groq.com/openai/v1');

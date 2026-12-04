@@ -45,7 +45,7 @@ test('policy: customers always need approval, the Founder never does, rules are 
   assert.equal(decide({ ...base, to: '265888123456', agent: 'security' }, state).verdict, 'block');   // not a customer-facing role
   assert.equal(decide({ ...base, to: '265888123456', purpose: 'notify_founder' }, state).verdict, 'block');
   assert.equal(decide({ ...base, to: '265888123456', agent: 'founder' }, state).verdict, 'needs_approval');
-  assert.deepEqual([...CLIENT_FACING_AGENTS].sort(), ['finance', 'followup', 'outreach', 'payments']);
+  assert.deepEqual([...CLIENT_FACING_AGENTS].sort(), ['customer_relations', 'finance', 'followup', 'outreach', 'payments']);
   assert.ok(validateText('') && validateText('x'.repeat(1501)) && validateText('see http://a.com http://b.com http://c.com'));
   assert.equal(validateText('Hello'), null);
   assert.equal(OPT_OUT_PATTERN.test('STOP'), true);
@@ -146,7 +146,7 @@ function outboxHarness(over: Partial<OutboxDeps> & { nowIso?: string; founder?: 
     sign: async () => ({ block: '— TT-002 · Head of Sales\n  ✍ AAAA-BBBB-CCCC-DDDD', fingerprint: 'AAAA-BBBB-CCCC-DDDD' }),
     approvals: { create: async (a) => { approvals.push(a); return `abcdef12-0000-4000-8000-000000000${approvals.length}`; } },
     senderLabel: (r) => `TT-002 ${r}`, pauseMs: 0,
-    verifyOutreachLead: async (_number) => 'Verified Test Lodge (lead)', ...over,
+    verifyOutreachLead: async (_number) => 'Verified Test Lodge (lead)', verifyFollowupContact: async () => true, ...over,
   };
   return { deps, store, sent, approvals, setNow: (v: string) => { nowIso = v; } };
 }
@@ -224,7 +224,7 @@ test('outbox: approved-prospect first-contact verifies CRM and WhatsApp, then wa
   const r = await queueMessage(h.deps, {
     ...sales, to: '0888 123 456', text: 'Hello Lakeview Lodge, we build professional websites for businesses.',
     purpose: 'outreach', contactLabel: 'Lakeview Lodge', taskId: 'task-first-contact',
-    founderApprovedFirstContact: true,
+    qualifiedProspectFirstContact: true,
   });
   assert.deepEqual(verified, ['265888123456']);
   assert.equal(r.status, 'pending_approval');
@@ -252,8 +252,8 @@ test('outbox: first-contact verification flag cannot be used by another role', a
   const h = outboxHarness();
   await assert.rejects(queueMessage(h.deps, {
     roleId: 'director-operations-administration', agent: 'operations', to: '0888 123 456',
-    text: 'Hello there.', purpose: 'outreach', taskId: 'task-1', founderApprovedFirstContact: true,
-  }), /restricted to the approved Outreach workflow/i);
+    text: 'Hello there.', purpose: 'outreach', taskId: 'task-1', qualifiedProspectFirstContact: true,
+  }), /restricted to the qualified Outreach workflow/i);
   assert.equal(h.store.rows.length, 0);
 });
 
@@ -275,11 +275,14 @@ test('outbox: first-contact messages with unresolved placeholders are never queu
   assert.equal(h.store.rows.filter((row) => row.audience === 'client').length, 0);
 });
 
-test('outbox: first-contact messages outside CRM still require explicit Founder approval', async () => {
+test('first-contact messages without a matching verified CRM lead are rejected before approval', async () => {
   const h = outboxHarness({ verifyOutreachLead: async () => null });
-  const result = await queueMessage(h.deps, { ...sales, to: '0888123456', text: 'Hello there.', purpose: 'outreach', contactLabel: 'Unverified Prospect' });
-  assert.equal(result.status, 'pending_approval');
-  assert.equal(h.approvals.length, 1);
+  await assert.rejects(
+    queueMessage(h.deps, { ...sales, to: '0888123456', text: 'Hello there.', purpose: 'outreach', contactLabel: 'Unverified Prospect' }),
+    /matching CRM lead with a verified WhatsApp number/i,
+  );
+  assert.equal(h.approvals.length, 0);
+  assert.equal(h.store.rows.length, 0);
   assert.equal(h.sent.some((item) => item.number === '265888123456'), false);
 });
 
@@ -294,7 +297,8 @@ test('outbox: legacy queued customer messages without Founder approval are held'
   });
   const results = await processOutbox(h.deps);
   assert.equal(results.find((item) => item.id === row.id)?.status, 'waiting');
-  assert.equal((await h.store.byId(row.id))?.status, 'pending_approval');
+  assert.equal((await h.store.byId(row.id))?.status, 'queued');
+  assert.match((await h.store.byId(row.id))?.reason ?? '', /Founder approval record is missing/);
   assert.equal(h.sent.some((item) => item.number === '265888123456'), false);
 });
 
@@ -449,7 +453,7 @@ test('inbound: actionable existing-client replies are passed to Customer Relatio
   const result = await handleEvolutionWebhook(h.deps, evt('265888123456@s.whatsapp.net', 'Please update the website gallery.', 'CLIENT-REQ-1'));
   assert.equal(result.forwarded, 1);
   assert.equal(routed.length, 1);
-  assert.match(routed[0], /^265888123456:Please update the website gallery:/);
+  assert.match(routed[0], /^265888123456:Please update the website gallery\.:/);
   assert.match(h.told.at(-1)!, /Customer Relations ticket T-100 created/);
 });
 

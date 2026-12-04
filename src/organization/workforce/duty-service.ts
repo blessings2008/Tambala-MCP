@@ -28,6 +28,7 @@ import { InMemoryDutyStore, SupabaseDutyStore, type DutyRun, type DutyStore } fr
 import { runDueDuties, type DutyDeps, type DutyOutcome } from './duty-runner.js';
 import { getEmployeeProfiles, identityForRole, labelForRole, roleIdFor } from './profiles.js';
 import { cadenceLabel, isWorkingHours, localTime, periodKey, runsToday, timeReached } from './schedule.js';
+import { markDueOrganizationMeetings } from '../meeting-service.js';
 
 type Row = Record<string, unknown>;
 const dbConfigured = dbOn;
@@ -925,12 +926,20 @@ export function productionDeps(store: DutyStore = dutyStore(), now: () => Date =
 
 let running = false;
 /** One duty cycle at a time per process; the database claim protects across processes. */
-export async function runDutiesOnce(opts: { dutyId?: string; force?: boolean; handoffsOnly?: boolean; skipDiscoveryQueue?: boolean } = {}): Promise<{ outcomes: DutyOutcome[]; handoffs: HandoffOutcome[]; messages: SendOutcome[] }> {
+export async function runDutiesOnce(opts: { dutyId?: string; force?: boolean; handoffsOnly?: boolean; skipDiscoveryQueue?: boolean } = {}): Promise<{ outcomes: DutyOutcome[]; dueMeetings: { checked: number; movedToAwaitingConfirmation: number; meetingIds: string[]; unavailable?: boolean }; handoffs: HandoffOutcome[]; messages: SendOutcome[] }> {
   await assertRuntimeActive();
   if (running) throw new Error('A duty cycle is already running.');
   running = true;
   try {
     const outcomes = opts.handoffsOnly ? [] : await runDueDuties(productionDeps(), opts);
+    // The five-minute organization worker checks meeting deadlines too.
+    // Due meetings move only to awaiting_confirmation; attendance is never inferred.
+    const dueMeetings = dbConfigured()
+      ? await markDueOrganizationMeetings().catch((error) => {
+          console.error('Meeting due-state check failed; no meeting outcome was inferred:', error instanceof Error ? error.message : error);
+          return { checked: 0, movedToAwaitingConfirmation: 0, meetingIds: [], unavailable: true };
+        })
+      : { checked: 0, movedToAwaitingConfirmation: 0, meetingIds: [], unavailable: true };
     if (!opts.skipDiscoveryQueue) {
       const recovered = await dispatchReviewingDiscoveryQueue(3);
       await dispatchNewDiscoveryQueue(Math.max(0, 10 - recovered));
@@ -941,7 +950,7 @@ export async function runDutiesOnce(opts: { dutyId?: string; force?: boolean; ha
     catch (error) { console.error('Promoted-prospect dispatch failed; existing handoffs will still be processed:', error); }
     const handoffs = await processHandoffs(productionHandoffDeps());
     const messages = await runOutbox().catch(() => [] as SendOutcome[]);
-    return { outcomes, handoffs, messages };
+    return { outcomes, dueMeetings, handoffs, messages };
   } finally { running = false; }
 }
 

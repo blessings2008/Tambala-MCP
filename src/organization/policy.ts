@@ -60,11 +60,11 @@ const ACTION_CAPABILITY: Record<OrganizationalAction, string | null> = {
 
 const RESTRICTED_ACTIONS: Partial<Record<OrganizationalAction, ApprovalAuthority>> = {
   launch_major_venture: 'ceo',
-  commit_material_funds: 'ceo',
+  commit_material_funds: 'founder',
   change_mission: 'ceo',
   close_major_business_unit: 'ceo',
   send_sensitive_external_communication: 'ceo',
-  execute_financial_transaction: 'ceo',
+  execute_financial_transaction: 'founder',
 };
 
 /**
