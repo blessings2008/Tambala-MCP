@@ -141,15 +141,15 @@ export async function queueMessage(deps: OutboxDeps, input: QueueInput): Promise
     if (!approvalId) throw new Error('Approval service did not return an approval ID.');
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'Founder approval could not be created.';
-    await deps.store.update(row.id, { ...patch, status: 'blocked', reason: `Approval creation failed: ${reason}` });
-    return { id: row.id, status: 'blocked', reason: 'approval_creation_failed' };
+    await deps.store.update(row.id, { ...patch, status: 'failed', reason: `Founder approval request could not be created: ${reason}` });
+    return { id: row.id, status: 'failed', reason: `Founder approval request could not be created: ${reason}` };
   }
 
   await deps.store.update(row.id, { ...patch, status: 'pending_approval', approval_id: approvalId, reason: null });
   const approvalCode = approvalId.replace(/-/g, '').slice(0, 6).toLowerCase();
   const founderNumber = deps.founderNumber();
   if (founderNumber) {
-    const noticeText = `Founder approval required for a customer WhatsApp message to ${verifiedContactLabel || to}. Reply YES ${approvalCode} to approve or NO ${approvalCode} to reject.\\n\\n${text}`;
+    const noticeText = `Founder approval required for a customer WhatsApp message to ${verifiedContactLabel || to}. Reply YES ${approvalCode} to approve or NO ${approvalCode} to reject.\n\n${text}`;
     const notice = await deps.store.add({
       direction: 'out', number: founderNumber, audience: 'founder', purpose: 'notify_founder',
       from_role_id: input.roleId, text: noticeText, document_id: null, approval_id: approvalId,
@@ -158,7 +158,7 @@ export async function queueMessage(deps: OutboxDeps, input: QueueInput): Promise
       created_at: now.toISOString(), sent_at: null,
     });
     await deps.store.update(notice.id, {
-      text: `[${deps.senderLabel(input.roleId)}]\\n${noticeText}\\n\\n${stamp.block}`,
+      text: `[${deps.senderLabel(input.roleId)}]\n${noticeText}\n\n${stamp.block}`,
     });
   }
   return { id: row.id, status: 'pending_approval', approvalId };
