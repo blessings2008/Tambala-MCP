@@ -733,8 +733,8 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
         continue;
       }
       let actionsText = '';
-      // This deterministic, CEO-authorised first-contact path enters the
-      // autonomous WhatsApp outbox. All other actions wait for CEO acceptance below.
+      // This deterministic first-contact path enters the Founder approval-gated
+      // WhatsApp outbox. All other actions wait for CEO acceptance below.
       if (autonomousFirstContact) {
         actionsText = await deps.actions.run({ agent, roleId: h.to_role_id, taskId, qualifiedProspectFirstContact: true }, acted.actions, acted.rejected);
         if (leaseLost) {
@@ -798,10 +798,9 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
         await deps.store.updateRoom(h.room_id, { status: 'ready_for_review', deliverable: stamped.slice(0, 8000) });
         await deps.store.roomEvent(h.room_id, 'room_ready_for_review', h.to_role_id, { taskId });
       }
-      // The approved first-contact is executed deterministically through the shared outbox.
-      // Once that outbox returns an explicit positive queued/sent result, the action itself is
-      // the acceptance evidence. Do not ask the LLM reviewer to re-interpret it or demand a
-      // second JSON block in the employee's prose; that created false failures after enqueue.
+      // The first-contact path is executed deterministically through the shared outbox.
+      // A pending Founder approval is recorded as awaiting_founder above; only a genuinely
+      // queued or sent result can complete this handoff. Never infer customer delivery.
       if (autonomousFirstContact && confirmsQueuedOrSentAction(actionsText)) {
         await deps.tasks.advance(taskId, [
           { status: 'returned_to_ceo', stage: 'review', eventType: 'department_work_returned', roleId: h.to_role_id, result: { handoffId: h.id, roomId: h.room_id, summary: stamped.slice(0, 8000), outboxConfirmed: true } },
