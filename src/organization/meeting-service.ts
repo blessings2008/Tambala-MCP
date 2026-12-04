@@ -28,7 +28,7 @@ export type OrganizationMeeting = {
   updated_at: string;
 };
 
-function requireFutureOrValidIso(value: string, label: string): string {
+export function meetingStatusAfterDueCheck(status: MeetingStatus, scheduledAt: string, now: Date = new Date()): MeetingStatus {\n  return status === 'scheduled' && Date.parse(scheduledAt) <= now.getTime() ? 'awaiting_confirmation' : status;\n}\n\nexport function validateMeetingOutcome(input: { status: MeetingStatus; scheduledAt: string; outcome: MeetingOutcome; notes: string; rescheduledTo?: string }, now: Date = new Date()): void {\n  if (input.status !== 'awaiting_confirmation') throw new Error('Meeting must be awaiting confirmation before an outcome can be recorded.');\n  if (Date.parse(input.scheduledAt) > now.getTime()) throw new Error('The scheduled time has not passed.');\n  if (input.notes.trim().length < 10) throw new Error('Add at least 10 characters of outcome notes.');\n  if (input.outcome === 'rescheduled') {\n    const next = input.rescheduledTo ? Date.parse(input.rescheduledTo) : NaN;\n    if (!Number.isFinite(next) || next <= now.getTime()) throw new Error('A rescheduled meeting requires a valid future date/time.');\n  }\n}\n\nfunction requireFutureOrValidIso(value: string, label: string): string {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) throw new Error(`${label} must be a valid ISO-8601 date/time.`);
   return date.toISOString();
@@ -116,7 +116,7 @@ export async function markMeetingAwaitingConfirmation(
   meeting: OrganizationMeeting,
   now: Date = new Date(),
 ): Promise<OrganizationMeeting | null> {
-  if (meeting.status !== 'scheduled' || Date.parse(meeting.scheduled_at) > now.getTime()) return null;
+  if (meetingStatusAfterDueCheck(meeting.status, meeting.scheduled_at, now) !== 'awaiting_confirmation') return null;
   const updated = await supabaseUpdate<OrganizationMeeting>(
     'organization_meetings',
     { status: 'awaiting_confirmation', updated_at: now.toISOString() },
