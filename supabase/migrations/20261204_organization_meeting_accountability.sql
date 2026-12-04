@@ -51,11 +51,11 @@ create index if not exists organization_meeting_events_meeting_idx
 create or replace function public.prevent_organization_meeting_event_mutation()
 returns trigger
 language plpgsql
-as $
+as $body$
 begin
   raise exception 'Organization meeting events are append-only.';
 end;
-$;
+$body$;
 
 drop trigger if exists organization_meeting_events_block_update_delete on public.organization_meeting_events;
 create trigger organization_meeting_events_block_update_delete
