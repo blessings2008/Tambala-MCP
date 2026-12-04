@@ -755,8 +755,9 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
         outcomes.push({ handoffId: h.id, toAgent: h.to_agent, status: 'failed', reason, taskId, roomId: h.room_id ?? undefined });
         continue;
       }
-      if (autonomousFirstContact && !confirmsQueuedOrSentAction(actionsText)) {
-        throw new Error('The WhatsApp action did not confirm a queued or sent result; no first-contact message is recorded as complete.');
+      const pendingFounderApproval = /awaiting Founder approval|waiting for the Founder'?s approval/i.test(actionsText);
+      if (autonomousFirstContact && !confirmsQueuedOrSentAction(actionsText) && !pendingFounderApproval) {
+        throw new Error('The WhatsApp action did not confirm a queued, sent, or Founder-approval-pending result; no first-contact message is recorded as complete.');
       }
       const stamp = await deps.sign({ roleId: h.to_role_id, kind: 'handoff_result', subjectId: h.id, content: result });
       let stamped = `${result}${actionsText ? `\n\n${actionsText}` : ''}\n\n${stamp.block}`;
