@@ -35,9 +35,9 @@ export interface OutboxDeps {
 export interface QueueInput {
   to: string; text: string; purpose: Purpose; roleId: string; agent: string;
   documentId?: string | null; taskId?: string | null; contactLabel?: string | null;
-  /** Founder-originated messages are tagged for audit; customer messages use the autonomous policy. */
+  /** Founder-originated messages are tagged for audit; every customer message requires persisted Founder approval. */
   founderApproved?: boolean;
-  /** Server-only provenance from the qualified-prospect handoff; verification still runs before autonomous delivery. */
+  /** Server-only provenance from the qualified-prospect handoff; CRM and WhatsApp verification still run before approval is requested. */
   qualifiedProspectFirstContact?: boolean;
 }
 export interface QueueResult { id: string; status: MessageRow['status']; reason?: string; approvalId?: string | null }
