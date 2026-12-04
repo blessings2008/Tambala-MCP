@@ -417,7 +417,7 @@ test('approved-prospect first-contact handoffs wait for explicit Founder message
 test('approved first-contact handoffs convert legacy WhatsApp action shape and wait for approval', async () => {
   const prompts: string[] = [];
   const contextSummary = JSON.stringify({
-    prospect: { organisation_name: 'AgriTrust', service_fit: ['web_development'] },
+    prospect: { organisation_name: 'AgriTrust', service_fit: ['web_development'], first_contact_message: 'Hello AgriTrust team, Tambala Technologies supports businesses with web development and digital solutions. I came across your organisation while researching companies in Malawi and wanted to ask whether you are currently considering any website improvements or digital tools to support your work?' },
     crm_lead: { phone: '+265 994 136 898', business_name: 'AgriTrust' },
   });
   const { deps, store } = handoffDeps({
@@ -439,7 +439,7 @@ test('approved first-contact handoffs convert legacy WhatsApp action shape and w
   assert.equal(out[0].status, 'waiting');
   assert.equal(store.rows[0].status, 'awaiting_founder');
   assert.equal(prompts.length, 0, 'legacy model action text is not needed when the verified prospect record supplies the message inputs');
-  assert.match(store.rows[0].result ?? '', /waiting for the Founder's approval/);
+  assert.match(store.rows[0].result ?? '', /awaiting Founder approval/);
 });
 
 test('approved first-contact handoffs cannot complete on a draft without an action', async () => {
@@ -469,14 +469,14 @@ test('approved first contacts resume WhatsApp-registration clarifications withou
       if (agent === 'orchestrator') return `DECISION: ACCEPT\nThe WhatsApp action was queued.`;
       return `ACTIONS:\n{"type":"whatsapp","to":"+265888123456","purpose":"outreach","text":"Hello AgriTrust team."}`;
     },
-    actions: { run: async () => 'Actions:\n✔ whatsapp: message queued for sending; delivery is not confirmed yet.' },
+    actions: { run: async () => 'Actions:\n✔ whatsapp: message is awaiting Founder approval.' },
   });
   const first = await queueHandoff(store, {
     fromRoleId: 'ceo',
     toAgent: 'outreach',
     sourceDutyId: 'approved-prospect-first-contact',
     request: 'Founder-approved first contact for AgriTrust',
-    contextSummary: JSON.stringify({ prospect: { organisation_name: 'AgriTrust', service_fit: ['web_development'] }, crm_lead: { phone: '+265888123456' } }),
+    contextSummary: JSON.stringify({ prospect: { organisation_name: 'AgriTrust', service_fit: ['web_development'], first_contact_message: 'Hello AgriTrust team, Tambala Technologies supports businesses with web development and digital solutions. I came across your organisation while researching companies in Malawi and wanted to ask whether you are currently considering any website improvements or digital tools to support your work?' }, crm_lead: { phone: '+265888123456' } }),
   });
   await store.update(first.id, {
     status: 'awaiting_founder',
