@@ -390,7 +390,7 @@ test('an employee deliverable without a passing self-review cannot reach CEO app
   assert.match(store.rows[0].error ?? '', /SELF_REVIEW: PASS/);
 });
 
-test('Founder-approved first-contact handoffs may execute WhatsApp and accept a queued result', async () => {
+test('approved-prospect first-contact handoffs wait for explicit Founder message approval', async () => {
   const prompts: string[] = [];
   const { deps, store } = handoffDeps({
     askAgent: async (agent, prompt) => {
@@ -398,7 +398,7 @@ test('Founder-approved first-contact handoffs may execute WhatsApp and accept a 
       if (agent === 'orchestrator') return `DECISION: ACCEPT\nThe verified WhatsApp action was queued.`;
       return `Prepared a personalised introduction.\n\nACTIONS:\n{"type":"whatsapp","to":"+265888123456","purpose":"outreach","text":"Hello AgriTrust team."}`;
     },
-    actions: { run: async () => 'Actions:\n✔ whatsapp: message queued for sending; delivery is not confirmed yet.' },
+    actions: { run: async () => 'Actions:\n✔ whatsapp: message is waiting for the Founder's approval.' },
   });
   await queueHandoff(store, {
     fromRoleId: 'ceo',
@@ -408,12 +408,13 @@ test('Founder-approved first-contact handoffs may execute WhatsApp and accept a 
     contextSummary: JSON.stringify({ prospect: { organisation_name: 'AgriTrust', service_fit: ['web_development'] }, crm_lead: { phone: '+265888123456' } }),
   });
   const out = await processHandoffs(deps);
-  assert.equal(out[0].status, 'completed');
+  assert.equal(out[0].status, 'waiting');
+  assert.equal(store.rows[0].status, 'awaiting_founder');
   assert.equal(prompts.length, 0, 'approved first-contact is assembled deterministically from the verified prospect record');
-  assert.match(store.rows[0].result ?? '', /queued for sending/);
+  assert.match(store.rows[0].result ?? '', /waiting for the Founder's approval/);
 });
 
-test('approved first-contact handoffs convert the legacy WhatsApp action shape and require a queued result', async () => {
+test('approved first-contact handoffs convert legacy WhatsApp action shape and wait for approval', async () => {
   const prompts: string[] = [];
   const contextSummary = JSON.stringify({
     prospect: { organisation_name: 'AgriTrust', service_fit: ['web_development'] },
@@ -435,9 +436,10 @@ test('approved first-contact handoffs convert the legacy WhatsApp action shape a
     contextSummary,
   });
   const out = await processHandoffs(deps);
-  assert.equal(out[0].status, 'completed');
+  assert.equal(out[0].status, 'waiting');
+  assert.equal(store.rows[0].status, 'awaiting_founder');
   assert.equal(prompts.length, 0, 'legacy model action text is not needed when the verified prospect record supplies the message inputs');
-  assert.match(store.rows[0].result ?? '', /queued for sending/);
+  assert.match(store.rows[0].result ?? '', /waiting for the Founder's approval/);
 });
 
 test('approved first-contact handoffs cannot complete on a draft without an action', async () => {
@@ -493,7 +495,8 @@ test('approved first contacts resume WhatsApp-registration clarifications withou
     error: 'Awaiting Founder clarification.',
   });
   const out = await processHandoffs(deps);
-  assert.equal(out[0].status, 'completed');
+  assert.equal(out[0].status, 'waiting');
+  assert.equal(store.rows.find((row) => row.id === first.id)?.status, 'awaiting_founder');
   assert.equal(prompts.length, 0, 'resumed first-contact uses the same deterministic outbox path');
   assert.equal(store.rows.find((row) => row.id === other.id)?.status, 'awaiting_founder');
 });
