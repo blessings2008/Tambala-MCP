@@ -585,7 +585,7 @@ export async function processHandoffs(deps: HandoffDeps, limit = 5): Promise<Han
     if (!/whatsapp[\s\-\u2010-\u2015]*registered/i.test(waiting.result ?? '')) continue;
     await deps.store.update(waiting.id, {
       status: 'queued',
-      error: 'System resumed: the shared outbox verifies WhatsApp registration; Founder confirmation is not required.',
+      error: 'System resumed: the shared outbox verifies WhatsApp registration; the customer message still requires Founder approval.',
       completed_at: null,
     });
     if (waiting.room_id) {
