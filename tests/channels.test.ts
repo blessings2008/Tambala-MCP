@@ -146,7 +146,7 @@ function outboxHarness(over: Partial<OutboxDeps> & { nowIso?: string; founder?: 
     sign: async () => ({ block: '— TT-002 · Head of Sales\n  ✍ AAAA-BBBB-CCCC-DDDD', fingerprint: 'AAAA-BBBB-CCCC-DDDD' }),
     approvals: { create: async (a) => { approvals.push(a); return `abcdef12-0000-4000-8000-000000000${approvals.length}`; } },
     senderLabel: (r) => `TT-002 ${r}`, pauseMs: 0,
-    verifyOutreachLead: async (_number) => 'Verified Test Lodge (lead)', ...over,
+    verifyOutreachLead: async (_number) => 'Verified Test Lodge (lead)', verifyFollowupContact: async () => true, ...over,
   };
   return { deps, store, sent, approvals, setNow: (v: string) => { nowIso = v; } };
 }
@@ -224,7 +224,7 @@ test('outbox: approved-prospect first-contact verifies CRM and WhatsApp, then wa
   const r = await queueMessage(h.deps, {
     ...sales, to: '0888 123 456', text: 'Hello Lakeview Lodge, we build professional websites for businesses.',
     purpose: 'outreach', contactLabel: 'Lakeview Lodge', taskId: 'task-first-contact',
-    founderApprovedFirstContact: true,
+    qualifiedProspectFirstContact: true,
   });
   assert.deepEqual(verified, ['265888123456']);
   assert.equal(r.status, 'pending_approval');
@@ -289,7 +289,7 @@ test('outbox: legacy queued customer messages without Founder approval are held'
     direction: 'out', number: '265888123456', audience: 'client', purpose: 'outreach',
     from_role_id: 'director-sales-business-development', text: 'Legacy first-contact message', document_id: null,
     approval_id: null, status: 'queued', reason: null, provider_message_id: null, attempts: 0,
-    task_id: null, signature: 'AAAA-BBBB-CCCC-DDDD', contact_label: 'Legacy Prospect',
+    task_id: null, signature: 'AAAA-BBBB-CCCC-DDDD', contact_label: 'Legacy Prospect', approval_id: null,
     created_at: MON_10AM, sent_at: null,
   });
   const results = await processOutbox(h.deps);
