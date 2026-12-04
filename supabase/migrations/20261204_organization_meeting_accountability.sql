@@ -47,6 +47,26 @@ create table if not exists public.organization_meeting_events (
 create index if not exists organization_meeting_events_meeting_idx
   on public.organization_meeting_events(meeting_id, created_at);
 
+-- Preserve the audit trail: meeting lifecycle events cannot be rewritten or removed.
+create or replace function public.prevent_organization_meeting_event_mutation()
+returns trigger
+language plpgsql
+as $
+begin
+  raise exception 'Organization meeting events are append-only.';
+end;
+$;
+
+drop trigger if exists organization_meeting_events_block_update_delete on public.organization_meeting_events;
+create trigger organization_meeting_events_block_update_delete
+  before update or delete on public.organization_meeting_events
+  for each row execute function public.prevent_organization_meeting_event_mutation();
+
+drop trigger if exists organization_meeting_events_block_truncate on public.organization_meeting_events;
+create trigger organization_meeting_events_block_truncate
+  before truncate on public.organization_meeting_events
+  for each statement execute function public.prevent_organization_meeting_event_mutation();
+
 alter table public.organization_meetings enable row level security;
 alter table public.organization_meeting_events enable row level security;
 revoke all on public.organization_meetings from anon, authenticated;
