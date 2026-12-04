@@ -289,7 +289,7 @@ test('outbox: legacy queued customer messages without Founder approval are held'
     direction: 'out', number: '265888123456', audience: 'client', purpose: 'outreach',
     from_role_id: 'director-sales-business-development', text: 'Legacy first-contact message', document_id: null,
     approval_id: null, status: 'queued', reason: null, provider_message_id: null, attempts: 0,
-    task_id: null, signature: 'AAAA-BBBB-CCCC-DDDD', contact_label: 'Legacy Prospect', approval_id: null,
+    task_id: null, signature: 'AAAA-BBBB-CCCC-DDDD', contact_label: 'Legacy Prospect',
     created_at: MON_10AM, sent_at: null,
   });
   const results = await processOutbox(h.deps);
