@@ -43,7 +43,7 @@ export function decide(input: PolicyInput, state: PolicyState): Verdict {
   if (state.blocked.has(input.to)) return { verdict: 'block', audience, reason: 'This number opted out or is on the do-not-contact list.' };
   if (input.agent !== 'founder' && !CLIENT_FACING_AGENTS.has(input.agent)) return { verdict: 'block', audience, reason: `The ${input.agent} role may only message the Founder.` };
   if (input.purpose === 'notify_founder') return { verdict: 'block', audience, reason: 'notify_founder must go to the Founder number.' };
-  return { verdict: 'allow_now', audience };
+  return { verdict: 'needs_approval', audience };
 }
 
 /** Recognise clear opt-out requests without mistaking ordinary objections for consent withdrawal. */
