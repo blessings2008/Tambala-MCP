@@ -67,6 +67,7 @@ export function registerMeetingTools(server: McpServer): void {
     },
   }, async ({ status, limit, from, to }) => {
     try {
+      await actorRoleId();
       const meetings = await listOrganizationMeetings({
         status: status as MeetingStatus | undefined, limit, from, to,
       });
