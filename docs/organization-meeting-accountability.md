@@ -17,6 +17,10 @@ Every outcome is attributed to the authenticated OAuth-bound organization role. 
 
 The meeting register is internal to the Tambala MCP service. The current implementation does not create an external calendar event and does not send WhatsApp messages. Customer messaging remains on the existing approved WhatsApp outbox path.
 
+## Verification status
+
+The lifecycle tests cover due-time transitions, completion confirmation requirements, and rescheduling validation.
+
 ## Operational tools
 
 - `create_organization_meeting`
