@@ -75,7 +75,7 @@ test('processHandoffs recovers stale workers to Founder review without replaying
   assert.equal(saved?.status, 'awaiting_founder');
   assert.equal(room?.status, 'awaiting_founder');
   assert.equal(transitions.length, 1);
-  assert.equal((transitions[0] as { eventType: string }).eventType, 'handoff_worker_lease_expired');
+  assert.equal((transitions[0] as { eventType: string }).eventType, 'handoff_worker_lease_expired_safe_hold');
   assert.equal((await store.queued(10)).length, 0);
 });
 
