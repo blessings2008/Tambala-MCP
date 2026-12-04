@@ -21,7 +21,8 @@ const NON_SECURITY_WORKFLOW_BLOCKS: RegExp[] = [
   /employee omitted the required SELF_REVIEW/i,
   /maximum of \d+ attempts reached/i,
 
-  /same message was already prepared or sent to this number/i,\n  /HTTP 429|rate limit exceeded|too many requests|free-models-per-day/i,
+  /same message was already prepared or sent to this number/i,
+  /HTTP 429|rate limit exceeded|too many requests|free-models-per-day/i,
 ];
 
 export function isNonSecurityWorkflowBlock(message: string): boolean {
