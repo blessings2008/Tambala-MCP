@@ -77,3 +77,14 @@ test('rescheduling requires a future date and time', () => {
     rescheduledTo: '2026-12-05T10:30:00+02:00',
   }, now));
 });
+
+test('meeting event history is append-only at the database layer', async () => {
+  const { readFileSync } = await import('node:fs');
+  const sql = readFileSync(new URL('../supabase/migrations/20261204_organization_meeting_accountability.sql', import.meta.url), 'utf8');
+  for (const token of [
+    'prevent_organization_meeting_event_mutation',
+    'before update or delete on public.organization_meeting_events',
+    'before truncate on public.organization_meeting_events',
+    'Organization meeting events are append-only.',
+  ]) assert.ok(sql.includes(token), token);
+});
