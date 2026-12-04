@@ -252,7 +252,7 @@ test('outbox: first-contact verification flag cannot be used by another role', a
   const h = outboxHarness();
   await assert.rejects(queueMessage(h.deps, {
     roleId: 'director-operations-administration', agent: 'operations', to: '0888 123 456',
-    text: 'Hello there.', purpose: 'outreach', taskId: 'task-1', founderApprovedFirstContact: true,
+    text: 'Hello there.', purpose: 'outreach', taskId: 'task-1', qualifiedProspectFirstContact: true,
   }), /restricted to the approved Outreach workflow/i);
   assert.equal(h.store.rows.length, 0);
 });
