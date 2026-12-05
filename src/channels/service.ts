@@ -172,12 +172,19 @@ async function reconcileCustomerOutbox(outcomes: SendOutcome[]): Promise<void> {
       if (!message || message.direction !== 'out' || message.audience !== 'client' ||
           !message.number || !['outreach', 'followup'].includes(message.purpose)) continue;
       const digits = message.number.replace(/\D/g, '');
-      const leads = await supabaseSelect<{
-        id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null;
-        status: string; next_follow_up_at: string | null; notes: string | null;
-      }>('leads', 'select=id,name,business_name,phone,whatsapp,status,next_follow_up_at,notes&limit=2000');
+      const [leads, alternateContacts] = await Promise.all([
+        supabaseSelect<{
+          id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null;
+          status: string; next_follow_up_at: string | null; notes: string | null;
+        }>('leads', 'select=id,name,business_name,phone,whatsapp,status,next_follow_up_at,notes&limit=2000'),
+        supabaseSelect<{ lead_id: string | null; phone: string; do_not_contact: boolean }>(
+          'customer_service_contacts', 'select=lead_id,phone,do_not_contact&limit=5000',
+        ),
+      ]);
       const matches = leads.filter((lead) =>
-        [lead.phone, lead.whatsapp].some((value) => String(value ?? '').replace(/\D/g, '') === digits),
+        [lead.phone, lead.whatsapp].some((value) => String(value ?? '').replace(/\D/g, '') === digits) ||
+        alternateContacts.some((contact) => contact.lead_id === lead.id && !contact.do_not_contact &&
+          String(contact.phone ?? '').replace(/\D/g, '') === digits),
       );
       if (matches.length !== 1) {
         if (matches.length > 1) console.warn('CRM message reconciliation held: destination matches multiple leads.', { messageId: message.id });
@@ -572,26 +579,45 @@ let lastWhatsAppCheckAt = 0;
 let whatsappCheckQueue: Promise<void> = Promise.resolve();
 const whatsappCheckCache = new Map<string, { at: number; exists: boolean }>();
 
-/** Only a CRM lead is eligible for autonomous first contact; verify WhatsApp registration too. */
+/** Verify a standard first-contact lead number or a CRM-linked alternate contact.
+ * Alternate contacts require one explicitly linked, active and contactable lead.
+ * Every candidate still requires Evolution to confirm WhatsApp registration.
+ */
 async function verifyOutreachLead(number: string): Promise<string | null> {
   if (!dbConfigured()) return null;
-  const leads = await supabaseSelect<{
-    id: string; name: string; business_name: string | null; phone: string | null;
-    whatsapp: string | null; status: string; source: string | null; notes: string | null;
-  }>('leads', 'select=id,name,business_name,phone,whatsapp,status,source,notes&limit=2000');
-  const matches = leads.filter((lead) => {
-    if (String(lead.status).toLowerCase() !== 'new') return false;
+  const [leads, contacts] = await Promise.all([
+    supabaseSelect<{
+      id: string; name: string; business_name: string | null; phone: string | null;
+      whatsapp: string | null; status: string; source: string | null; notes: string | null;
+      do_not_contact?: boolean | null;
+    }>('leads', 'select=id,name,business_name,phone,whatsapp,status,source,notes,do_not_contact&limit=2000'),
+    supabaseSelect<{ lead_id: string | null; phone: string; contact_type: string; do_not_contact: boolean }>(
+      'customer_service_contacts', 'select=lead_id,phone,contact_type,do_not_contact&limit=5000',
+    ),
+  ]);
+  const primaryMatches = leads.filter((lead) => {
+    if (String(lead.status).toLowerCase() !== 'new' || lead.do_not_contact === true) return false;
     if (normalizePhoneFromLabel(lead.whatsapp) === number) return true;
-    // A single research-validated public phone is only a candidate. It becomes a CRM
-    // WhatsApp destination after Evolution independently confirms registration.
     const researchValidated = /Tambala Research/i.test(String(lead.source ?? '')) &&
       /Discovery queue ID:/i.test(String(lead.notes ?? ''));
     return researchValidated && normalizePhoneFromLabel(lead.phone) === number;
   });
+  const alternateLeadIds = new Set(contacts
+    .filter((contact) => contact.lead_id && !contact.do_not_contact &&
+      ['prospect', 'other'].includes(String(contact.contact_type).toLowerCase()) &&
+      normalizePhoneFromLabel(contact.phone) === number)
+    .map((contact) => contact.lead_id as string));
+  const alternateMatches = leads.filter((lead) =>
+    alternateLeadIds.has(lead.id) &&
+    !['new', 'lost', 'won'].includes(String(lead.status).toLowerCase()) &&
+    lead.do_not_contact !== true,
+  );
+  const matches = [...primaryMatches, ...alternateMatches];
   if (matches.length !== 1) return null;
   const hit = matches[0];
+  const isAlternate = alternateMatches.length === 1;
   const label = String(hit.business_name || hit.name || 'Verified CRM lead');
-  const needsPromotion = normalizePhoneFromLabel(hit.whatsapp) !== number;
+  const needsPromotion = !isAlternate && normalizePhoneFromLabel(hit.whatsapp) !== number;
   const persistVerifiedWhatsApp = async () => {
     if (needsPromotion) {
       await supabaseUpdate('leads', { whatsapp: number, updated_at: new Date().toISOString() }, 'id=eq.' + encodeURIComponent(hit.id));
@@ -602,7 +628,7 @@ async function verifyOutreachLead(number: string): Promise<string | null> {
   if (cached && Date.now() - cached.at < 24 * 60 * 60_000) {
     if (!cached.exists) return null;
     await persistVerifiedWhatsApp();
-    return label + ' (lead)';
+    return label + (isAlternate ? ' (verified alternate contact)' : ' (lead)');
   }
 
   let release!: () => void;
@@ -615,15 +641,14 @@ async function verifyOutreachLead(number: string): Promise<string | null> {
     lastWhatsAppCheckAt = Date.now();
     const exists = await isWhatsAppNumber(number);
     whatsappCheckCache.set(number, { at: Date.now(), exists });
-    console.info('WhatsApp CRM verification completed', { waitMs, exists });
+    console.info('WhatsApp CRM verification completed', { waitMs, exists, contactType: isAlternate ? 'alternate' : 'primary' });
     if (!exists) return null;
     await persistVerifiedWhatsApp();
-    return label + ' (lead)';
+    return label + (isAlternate ? ' (verified alternate contact)' : ' (lead)');
   } finally {
     release();
   }
 }
-
 /** A follow-up can only go to an active client or a lead already contacted at this exact number. */
 async function verifyFollowupContact(number: string): Promise<boolean> {
   if (!dbConfigured()) return false;
