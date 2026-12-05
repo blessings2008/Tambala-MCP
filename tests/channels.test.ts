@@ -6,7 +6,7 @@ import { CLIENT_FACING_AGENTS, decide, sendWindowOpen, validateText, OPT_OUT_PAT
 import { connectionState, EvolutionError, evolutionConfigured, findMessages, isWhatsAppNumber, sendDocument, sendText } from '../src/channels/evolution.ts';
 import { InMemoryMessageStore } from '../src/channels/message-store.ts';
 import { onApprovalDecided, OutboxError, processOutbox, queueMessage, sanitizeCustomerMessage, type OutboxDeps } from '../src/channels/outbox.ts';
-import { classifyCustomerReply, handleEvolutionWebhook, messageText, quotedProviderMessageId, senderNumber, type InboundDeps } from '../src/channels/inbound.ts';
+import { classifyCustomerReply, extractSharedContacts, handleEvolutionWebhook, messageText, quotedProviderMessageId, senderNumber, type InboundDeps } from '../src/channels/inbound.ts';
 
 const at = (iso: string) => new Date(iso);
 const MON_10AM = '2026-11-09T08:00:00Z';   // 10:00 office time, Monday
@@ -599,6 +599,19 @@ test('inbound: ordinary Founder messages are delivered to the CEO as structured 
   const founderStop = await handleEvolutionWebhook(h.deps, evt(`${FOUNDER}@s.whatsapp.net`, 'STOP', 'F6'));
   assert.equal(founderStop.optOuts, 0);
   assert.equal(founderStop.routedToOrganization, 1);
+});
+
+test('inbound: contact cards extract one unambiguous number and preserve the contact name', () => {
+  const one = { contactMessage: { displayName: 'Jane Phiri', vcard: 'BEGIN:VCARD\nVERSION:3.0\nFN:Jane Phiri\nTEL;TYPE=CELL;waid=265999123456:+265999123456\nEND:VCARD' } };
+  assert.deepEqual(extractSharedContacts(one), [{ name: 'Jane Phiri', number: '265999123456' }]);
+  assert.match(messageText(one), /Jane Phiri/);
+  assert.match(messageText(one), /\+265999123456/);
+  const ambiguous = { contactMessage: { displayName: 'Jane', vcard: 'BEGIN:VCARD\nFN:Jane\nTEL;TYPE=CELL:+265999123456\nTEL;TYPE=WORK:+26518881234\nEND:VCARD' } };
+  assert.deepEqual(extractSharedContacts(ambiguous), []);
+  const cards = { contactsArrayMessage: { contacts: [
+    { displayName: 'Jane', vcard: 'BEGIN:VCARD\nFN:Jane\nTEL;TYPE=CELL:+265999123456\nEND:VCARD' },
+  ] } };
+  assert.deepEqual(extractSharedContacts(cards), [{ name: 'Jane', number: '265999123456' }]);
 });
 
 test('inbound: media without captions is retained as a readable inbound message', () => {

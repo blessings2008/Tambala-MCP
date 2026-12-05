@@ -1,4 +1,4 @@
-import { jidToNumber, maskNumber, normalizePhone } from './phone.js';
+import { jidToNumber, maskNumber, normalizePhone, normalizePhoneFromLabel } from './phone.js';
 import { OPT_OUT_PATTERN } from './policy.js';
 import type { MessageRow, MessageStore } from './message-store.js';
 
@@ -12,6 +12,7 @@ export interface InboundDeps {
   /** Message the Founder through the normal, signed, rate-limited path. */
   tellFounder: (text: string) => Promise<void>;
   contactLookup: (number: string) => Promise<string | null>;
+  recordSharedContact?: (input: { senderNumber: string; senderLabel: string | null; contact: SharedWhatsAppContact; message: MessageRow }) => Promise<string | null>;
   approvals: {
     pending: () => Promise<{ id: string; summary: string }[]>;
     decide: (idPrefix: string, decision: 'approved' | 'rejected', note: string) => Promise<{ ok: boolean; message: string }>;
@@ -47,6 +48,59 @@ export interface FounderMessageEnvelope {
 }
 
 export interface InboundSummary { stored: number; duplicates: number; optOuts: number; founderCommands: number; routedToOrganization: number; forwarded: number; unresolved: number; ignored: number }
+
+export interface SharedWhatsAppContact {
+  name: string | null;
+  number: string;
+}
+
+export function extractSharedContacts(message: Record<string, unknown> | undefined): SharedWhatsAppContact[] {
+  if (!message) return [];
+  let current = message;
+  for (let depth = 0; depth < 4; depth += 1) {
+    const wrapper = ['ephemeralMessage', 'viewOnceMessage', 'viewOnceMessageV2', 'documentWithCaptionMessage']
+      .map((key) => current[key] as { message?: Record<string, unknown> } | undefined)
+      .find((item) => item?.message);
+    if (!wrapper?.message) break;
+    current = wrapper.message;
+  }
+  const cards: Array<{ displayName?: unknown; vcard?: unknown }> = [];
+  const single = current.contactMessage as { displayName?: unknown; vcard?: unknown } | undefined;
+  if (single && typeof single === 'object') cards.push(single);
+  const multiple = current.contactsArrayMessage as { contacts?: unknown } | undefined;
+  if (Array.isArray(multiple?.contacts)) {
+    for (const item of multiple.contacts) {
+      if (item && typeof item === 'object') cards.push(item as { displayName?: unknown; vcard?: unknown });
+    }
+  }
+  const result: SharedWhatsAppContact[] = [];
+  for (const card of cards) {
+    const vcard = typeof card.vcard === 'string' ? card.vcard : '';
+    const fn = vcard.match(/^FN(?:;[^:]*)?:(.+)$/im)?.[1]?.trim();
+    const name = (typeof card.displayName === 'string' && card.displayName.trim()) || fn || null;
+    const candidates = new Set<string>();
+    const rawCandidates = new Set<string>();
+    const waids = [...vcard.matchAll(/waid=(\\+?\\d{8,15})/gi)].map((match) => match[1]);
+    for (const value of waids) {
+      const normalized = normalizePhone(value);
+      if (normalized) {
+        candidates.add(normalized);
+        rawCandidates.add(normalized);
+      }
+    }
+    const telLines = [...vcard.matchAll(/^TEL(?:;[^:]*)?:(.+)$/gim)].map((match) => match[1].trim());
+    for (const value of telLines) {
+      const normalized = normalizePhoneFromLabel(value);
+      const rawDigits = value.replace(/\\D/g, '');
+      if (normalized) candidates.add(normalized);
+      if (normalized || rawDigits) rawCandidates.add(normalized ?? rawDigits);
+    }
+    // Do not pick the one valid mobile out of a card that also contains another
+    // number (for example, a landline). Multiple published numbers are ambiguous.
+    if (candidates.size === 1 && rawCandidates.size === 1) result.push({ name, number: [...candidates][0] });
+  }
+  return result;
+}
 
 interface RawMessage { key?: { remoteJid?: unknown; remoteJidAlt?: unknown; fromMe?: unknown; id?: unknown; participant?: unknown }; pushName?: unknown; message?: Record<string, unknown>; senderPn?: unknown }
 
@@ -89,7 +143,12 @@ export function messageText(message: Record<string, unknown> | undefined, depth 
   if (message.audioMessage) candidates.push('[Incoming audio message]');
   if (message.stickerMessage) candidates.push('[Incoming sticker]');
   if (message.locationMessage || message.liveLocationMessage) candidates.push('[Incoming location share]');
-  if (message.contactMessage || message.contactsArrayMessage) candidates.push('[Incoming contact card]');
+  if (message.contactMessage || message.contactsArrayMessage) {
+    const contacts = extractSharedContacts(message);
+    candidates.push(contacts.length
+      ? contacts.map((contact) => `[Shared contact: ${contact.name ?? 'Name not supplied'} | +${contact.number}]`).join('; ')
+      : '[Incoming contact card: no single unambiguous phone number could be extracted]');
+  }
   const pick = candidates.find((v) => typeof v === 'string' && v.trim());
   return typeof pick === 'string' ? pick.trim().slice(0, 2000) : '';
 }
@@ -143,6 +202,19 @@ export async function handleEvolutionWebhook(deps: InboundDeps, payload: unknown
       task_id: null, signature: null, contact_label: label ?? pushName, created_at: deps.now().toISOString(), sent_at: null,
     });
     summary.stored += 1;
+    const sharedContacts = extractSharedContacts(m.message);
+    if (sharedContacts.length) {
+      if (number) {
+        for (const contact of sharedContacts) {
+          const outcome = await deps.recordSharedContact?.({ senderNumber: number, senderLabel: label ?? pushName, contact, message: receivedMessage }).catch(() => null);
+          await deps.tellFounder(`Shared contact from ${label ?? pushName ?? maskNumber(number)}: ${contact.name ?? 'Name not supplied'} (+${contact.number}). ${outcome ?? 'The contact was extracted but could not be safely linked to a CRM record.'}`).catch(() => undefined);
+        }
+      } else {
+        await deps.tellFounder('A WhatsApp contact card arrived, but the sender number could not be identified. The contact was not linked to a CRM record.').catch(() => undefined);
+      }
+      summary.forwarded += 1;
+      continue;
+    }
     if (!number) { summary.unresolved += 1; continue; }
 
     if (number !== founder && /\b(complaint|complain|spam|report you|report this number|unprofessional|harassment)\b/i.test(text)) {

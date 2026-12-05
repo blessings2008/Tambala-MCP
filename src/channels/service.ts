@@ -939,6 +939,84 @@ async function handleFounderInstruction(envelope: FounderMessageEnvelope): Promi
   }
 }
 
+/** Store a WhatsApp contact card only when its sender maps to one known CRM record. */
+async function recordSharedWhatsAppContact(input: {
+  senderNumber: string;
+  senderLabel: string | null;
+  contact: import('./inbound.js').SharedWhatsAppContact;
+  message: import('./message-store.js').MessageRow;
+}): Promise<string | null> {
+  if (!dbConfigured()) return null;
+  const sharedNumber = normalizePhone(input.contact.number);
+  const sender = normalizePhone(input.senderNumber);
+  if (!sharedNumber || !sender || sharedNumber === sender) return 'The shared number was invalid or matched the sender; it was not stored.';
+  const [leads, clients] = await Promise.all([
+    supabaseSelect<{ id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null; status: string }>(
+      'leads', 'select=id,name,business_name,phone,whatsapp,status&limit=2000',
+    ),
+    supabaseSelect<{ id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null; status: string }>(
+      'clients', 'select=id,name,business_name,phone,whatsapp,status&limit=2000',
+    ),
+  ]);
+  const leadMatches = leads.filter((row) => !['lost', 'won'].includes(String(row.status).toLowerCase()) &&
+    [row.phone, row.whatsapp].some((value) => normalizePhoneFromLabel(value) === sender));
+  const clientMatches = clients.filter((row) => ['active', 'lead'].includes(String(row.status).toLowerCase()) &&
+    [row.phone, row.whatsapp].some((value) => normalizePhoneFromLabel(value) === sender));
+  if (leadMatches.length + clientMatches.length !== 1) {
+    return 'The sender did not match exactly one CRM lead or client, so the shared number was not linked.';
+  }
+  const lead = leadMatches[0] ?? null;
+  const client = clientMatches[0] ?? null;
+  const existing = await supabaseSelect<{ id: string; lead_id: string | null; client_id: string | null; display_name: string | null; notes: string | null }>(
+    'customer_service_contacts', `select=id,lead_id,client_id,display_name,notes&phone=eq.${encodeURIComponent(sharedNumber)}&limit=2`,
+  );
+  if (existing.length > 1 || (existing.length === 1 &&
+      ((existing[0].lead_id && existing[0].lead_id !== (lead?.id ?? null)) ||
+       (existing[0].client_id && existing[0].client_id !== (client?.id ?? null))))) {
+    return 'That number is already associated with a different CRM record; no changes were made.';
+  }
+  const businessName = String((lead ?? client)?.business_name || (lead ?? client)?.name || input.senderLabel || 'Unknown organisation');
+  const contactName = input.contact.name?.trim() || null;
+  const notes = `Shared via WhatsApp contact card from ${businessName}. Inbound message ID: ${input.message.id}.`;
+  if (existing.length === 0) {
+    await supabaseInsert('customer_service_contacts', {
+      phone: sharedNumber,
+      display_name: contactName,
+      company_name: businessName,
+      contact_type: client ? 'client' : 'prospect',
+      client_id: client?.id ?? null,
+      lead_id: lead?.id ?? null,
+      notes,
+      first_seen_at: input.message.created_at,
+      last_seen_at: input.message.created_at,
+      updated_at: input.message.created_at,
+    });
+  } else {
+    await supabaseUpdate('customer_service_contacts', {
+      display_name: contactName ?? existing[0].display_name,
+      company_name: businessName,
+      contact_type: client ? 'client' : 'prospect',
+      client_id: client?.id ?? null,
+      lead_id: lead?.id ?? null,
+      last_seen_at: input.message.created_at,
+      notes: [existing[0].notes, notes].filter(Boolean).join('\n'),
+      updated_at: input.message.created_at,
+    }, `id=eq.${encodeURIComponent(existing[0].id)}`);
+  }
+  let registered = false;
+  try { registered = await isWhatsAppNumber(sharedNumber); } catch { registered = false; }
+  if (lead && !lead.whatsapp && registered) {
+    await supabaseUpdate('leads', {
+      whatsapp: sharedNumber,
+      updated_at: input.message.created_at,
+    }, `id=eq.${encodeURIComponent(lead.id)}`);
+    return `Saved and WhatsApp-verified the shared contact under ${businessName}; it is now available as the lead's verified WhatsApp destination.`;
+  }
+  return registered
+    ? `Saved and WhatsApp-verified the shared contact under ${businessName}. The existing primary CRM number was left unchanged.`
+    : `Saved the shared contact under ${businessName}, but WhatsApp registration was not confirmed. It remains a contact candidate, not an approved sending destination.`;
+}
+
 /** Generate a specific reply only for one unambiguous, known CRM contact. */
 async function autoRespondToCustomer(input: {
   number: string;
@@ -966,27 +1044,45 @@ async function autoRespondToCustomer(input: {
   const blocked = await messageStore().blockedNumbers();
   if (blocked.has(digits)) return;
 
-  const [clients, leads] = await Promise.all([
+  const [clients, leads, sharedContacts] = await Promise.all([
     supabaseSelect<{ id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null; status: string }>(
       'clients', 'select=id,name,business_name,phone,whatsapp,status&limit=2000',
     ),
     supabaseSelect<{ id: string; name: string; business_name: string | null; phone: string | null; whatsapp: string | null; status: string; do_not_contact: boolean | null }>(
       'leads', 'select=id,name,business_name,phone,whatsapp,status,do_not_contact&limit=2000',
     ),
+    supabaseSelect<{ phone: string; lead_id: string | null; client_id: string | null; do_not_contact: boolean | null }>(
+      'customer_service_contacts', 'select=phone,lead_id,client_id,do_not_contact&limit=5000',
+    ),
   ]);
-  const clientMatches = clients.filter((row) =>
+  const matches = new Map<string, typeof clients[number] | typeof leads[number]>();
+  for (const row of clients.filter((row) =>
     ['active', 'lead'].includes(String(row.status).toLowerCase()) &&
     [row.phone, row.whatsapp].some((value) => normalizePhoneFromLabel(value) === digits),
-  );
-  const leadMatches = leads.filter((row) =>
+  )) matches.set(`client:${row.id}`, row);
+  for (const row of leads.filter((row) =>
     !['lost', 'won'].includes(String(row.status).toLowerCase()) &&
     row.do_not_contact !== true &&
     [row.phone, row.whatsapp].some((value) => normalizePhoneFromLabel(value) === digits),
-  );
+  )) matches.set(`lead:${row.id}`, row);
+  // A shared contact card can add an authorised alternate contact without replacing
+  // the organisation's primary CRM number. It is still matched to the linked lead/client.
+  for (const contact of sharedContacts.filter((row) =>
+    normalizePhoneFromLabel(row.phone) === digits && row.do_not_contact !== true,
+  )) {
+    if (contact.client_id) {
+      const client = clients.find((row) => row.id === contact.client_id && ['active', 'lead'].includes(String(row.status).toLowerCase()));
+      if (client) matches.set(`client:${client.id}`, client);
+    }
+    if (contact.lead_id) {
+      const lead = leads.find((row) => row.id === contact.lead_id && !['lost', 'won'].includes(String(row.status).toLowerCase()) && row.do_not_contact !== true);
+      if (lead) matches.set(`lead:${lead.id}`, lead);
+    }
+  }
   // Ambiguous or unregistered senders are logged, but never receive autonomous replies.
-  if (clientMatches.length + leadMatches.length !== 1) return;
+  if (matches.size !== 1) return;
 
-  const known = clientMatches[0] ?? leadMatches[0];
+  const known = [...matches.values()][0];
   const businessName = String(known.business_name || known.name || input.label || 'the customer');
   const recent = (await messageStore().recent(250))
     .filter((row) => row.number?.replace(/\D/g, '') === digits && row.created_at >= new Date(Date.now() - 30 * 86_400_000).toISOString())
@@ -1004,7 +1100,7 @@ async function autoRespondToCustomer(input: {
     'Be warm, professional, natural and specific. Do not use a generic greeting or canned acknowledgement when a real answer is possible.',
     'Use only facts supported by the conversation or verified company context. Never invent prices, timelines, availability, technical fixes, approvals, completed work, guarantees or commitments.',
     'If the answer is not known, say briefly what needs checking and ask at most one useful clarifying question. Do not claim that a human has been notified unless the provided ticket context confirms routing.',
-    'Keep the reply concise, usually 10–35 words, and NEVER exceed 60 words. Output only the customer-facing message, with no labels, analysis, quotation marks or markdown.',
+    'This is a customer reply, not a first-contact introduction. Keep replies concise, usually 10–35 words, and NEVER exceed 60 words. This limit applies ONLY to replies. First-contact introductions follow the normal outreach rules and have no hard 60-word cap. Output only the customer-facing message, with no labels, analysis, quotation marks or markdown.',
     `Verified customer: ${businessName}`,
     `Reply intent classification: ${input.intent}`,
     `Customer Relations routing: ${input.serviceTicket ? 'An actionable existing-client request has been logged and assigned to Customer Relations. You may briefly confirm it has been passed to the team, without exposing internal IDs.' : 'No Customer Relations ticket was created. Do not claim one exists.'}`,
@@ -1059,6 +1155,7 @@ export function productionInboundDeps(store: MessageStore = messageStore()): Inb
       await runOutbox();
     },
     contactLookup: contactLabel,
+    recordSharedContact: recordSharedWhatsAppContact,
     recordQuotationAcceptance: async (outbound, inbound, customerText) => {
       if (!outbound.document_id) return false;
       return recordQuotationAcceptance(outbound.document_id, {
