@@ -983,10 +983,12 @@ async function autoRespondToCustomer(input: {
     row.do_not_contact !== true &&
     [row.phone, row.whatsapp].some((value) => normalizePhoneFromLabel(value) === digits),
   );
+  // Auto-replies are prospect-only. Existing clients (including active project clients
+  // and legacy client rows with status "lead") must be handled manually by the Founder.
   // Ambiguous or unregistered senders are logged, but never receive autonomous replies.
-  if (clientMatches.length + leadMatches.length !== 1) return;
+  if (clientMatches.length > 0 || leadMatches.length !== 1) return;
 
-  const known = clientMatches[0] ?? leadMatches[0];
+  const known = leadMatches[0];
   const businessName = String(known.business_name || known.name || input.label || 'the customer');
   const recent = (await messageStore().recent(250))
     .filter((row) => row.number?.replace(/\D/g, '') === digits && row.created_at >= new Date(Date.now() - 30 * 86_400_000).toISOString())
