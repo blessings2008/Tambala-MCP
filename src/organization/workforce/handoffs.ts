@@ -392,7 +392,7 @@ function approvedFirstContactMessage(contextSummary: string | null, target: { ph
       social_media_management: 'social media management',
     };
     const serviceFit = Array.isArray(prospect.service_fit)
-      ? prospect.service_fit.filter((value): value is string => typeof value === 'string' && value.trim())
+      ? prospect.service_fit.filter((value): value is string => typeof value === 'string' && Boolean(value.trim()))
       : [];
     const offer = serviceFit.slice(0, 2).map((value) => labels[value.toLowerCase()] ?? value.replace(/[_-]+/g, ' ').trim()).join(' and ');
     if (!offer) return null;
