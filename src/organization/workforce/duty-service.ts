@@ -580,11 +580,9 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
       const existingApproval = approvals.find((item) =>
         item.action_type === 'crm_lead_promotion' && item.subject_id === prospect.id,
       );
-      if (
-        prospect.processing_status === 'reviewing' &&
-        prospect.research_notes?.startsWith('Research outcome: INVESTIGATE') &&
-        !existingApproval
-      ) continue;
+      // The candidate filter above re-evaluates old INVESTIGATE records using the
+      // current deterministic evidence rules. Do not skip a newly qualified record
+      // merely because its previous research note said INVESTIGATE.
 
       const cancelPendingPromotion = async (reason: string) => {
         if (existingApproval?.status !== 'pending') return;
