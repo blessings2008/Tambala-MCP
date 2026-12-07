@@ -134,6 +134,10 @@ export async function runDuty(deps: DutyDeps, duty: StandingDuty, opts: { force?
         body = acted.clean;
         pendingHandoffs = parsed.handoffs;
         actionsText = await deps.actions.run({ agent: duty.agent, roleId, taskId }, acted.actions, acted.rejected);
+        if (duty.id === 'customer-followups' && acted.actions.length === 0 &&
+            /\b(?:message (?:will be|to be) queued|queued for (?:the )?(?:whatsapp )?outbox|to be sent via (?:the )?(?:authori[sz]ed )?whatsapp|will send (?:the )?follow[- ]?up)\b/i.test(body)) {
+          throw new Error('Customer follow-up duty claimed an outbound message would be queued or sent but returned no executable WhatsApp action. No customer message was sent; the duty is marked failed for safe retry.');
+        }
       }
     }
     const stamp = await deps.sign({ roleId, kind: duty.report ? 'briefing' : 'duty_result', subjectId: run.id, content: body });
