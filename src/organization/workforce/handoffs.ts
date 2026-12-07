@@ -368,13 +368,36 @@ export function approvedFirstContactTarget(contextSummary: string | null): { pho
   }
 }
 
-function approvedFirstContactMessage(contextSummary: string | null, _target: { phone: string; contact: string }): string | null {
+function approvedFirstContactMessage(contextSummary: string | null, target: { phone: string; contact: string }): string | null {
   if (!contextSummary) return null;
   try {
     const root = JSON.parse(contextSummary) as Record<string, unknown>;
     const prospect = root.prospect && typeof root.prospect === 'object' ? root.prospect as Record<string, unknown> : {};
     const prepared = typeof prospect.first_contact_message === 'string' ? prospect.first_contact_message.trim() : '';
-    return isValidFirstContactDraft(prepared) ? prepared : null;
+    if (isValidFirstContactDraft(prepared)) return prepared;
+
+    // Generate a conservative first-contact draft from verified CRM/research fields.
+    // This is copy preparation only: queueMessage still verifies WhatsApp registration
+    // and creates a persisted Founder approval before any customer delivery.
+    const organisation = typeof prospect.organisation_name === 'string' && prospect.organisation_name.trim()
+      ? prospect.organisation_name.trim()
+      : target.contact;
+    const sector = typeof prospect.sector === 'string' && prospect.sector.trim()
+      ? prospect.sector.trim().slice(0, 90)
+      : 'your organisation’s work';
+    const labels: Record<string, string> = {
+      web_development: 'web development',
+      software_development: 'software development',
+      digital_product_development: 'digital product development',
+      social_media_management: 'social media management',
+    };
+    const serviceFit = Array.isArray(prospect.service_fit)
+      ? prospect.service_fit.filter((value): value is string => typeof value === 'string' && value.trim())
+      : [];
+    const offer = serviceFit.slice(0, 2).map((value) => labels[value.toLowerCase()] ?? value.replace(/[_-]+/g, ' ').trim()).join(' and ');
+    if (!offer) return null;
+    const generated = `Hello ${organisation} team. I came across your work in ${sector}. Tambala Technologies offers ${offer} to businesses. Would you be open to a brief conversation about your digital priorities?`;
+    return isValidFirstContactDraft(generated) ? generated : null;
   } catch {
     return null;
   }
