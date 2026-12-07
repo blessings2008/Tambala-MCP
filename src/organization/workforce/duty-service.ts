@@ -1,5 +1,5 @@
 import { supabaseInsert, supabaseSelect, supabaseUpdate } from '../../lib/supabase.js';
-import { fetchAllPages, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority, isSingleMalawiMobile, isValidFirstContactDraft } from './discovery-queue-utils.js';
+import { fetchAllPages, routeDiscoveryRecommendation, discoveryCrmPromotionAuthority, isSingleMalawiMobile } from './discovery-queue-utils.js';
 import { getBusinessSummary, getDetailedCRMContext, getVerifiedCompanyContext } from '../../services/ai/context.js';
 import { askTambalaAI, askTambalaAIWithWebResearch, getAgentOperationalInfo } from '../../services/ai.js';
 import { getOrganizationSnapshot } from '../service.js';
@@ -255,9 +255,9 @@ function normaliseDiscoveryName(value: string): string {
 const approvedProspectDispatching = new Set<string>();
 
 async function queueApprovedProspectForSales(prospect: DiscoveryQueueRow, leadId: string): Promise<boolean> {
-  const draft = typeof prospect.first_contact_message === 'string' ? prospect.first_contact_message.trim() : '';
-  const draftWords = draft ? draft.split(/\s+/).filter(Boolean).length : 0;
-  if (prospect.verification_status !== 'verified' || !prospect.service_fit.length || !isSingleMalawiMobile(prospect.public_phone) || !prospect.reason_for_fit?.trim() || !Array.isArray(prospect.source_urls) || prospect.source_urls.length === 0 || draft.length < 30 || draftWords > 60 || !/\?\s*$/.test(draft) || /\[[^\]]+\]|\b(?:insert name|company name|lorem ipsum)\b/i.test(draft)) return false;
+  // A pre-written draft is optional: the approved handoff builds concise copy from
+  // the verified organisation, sector and service-fit fields. Contact remains Founder-gated.
+  if (prospect.verification_status !== 'verified' || !prospect.service_fit.length || !isSingleMalawiMobile(prospect.public_phone) || !prospect.reason_for_fit?.trim() || !Array.isArray(prospect.source_urls) || prospect.source_urls.length === 0) return false;
   if (approvedProspectDispatching.has(leadId)) return false;
   const active = await supabaseSelect<{ id: string }>(
     'organization_handoffs',
@@ -494,7 +494,8 @@ function buildStoredDiscoveryReview(prospect: DiscoveryQueueRow): {
   if (!serviceFit.length) gaps.push('No Tambala service fit is recorded.');
   if (prospect.verification_status !== 'verified') gaps.push('The prospect is not fully verified.');
   if (!singlePhone) gaps.push('A single unambiguous public WhatsApp number is not recorded.');
-  if (!isValidFirstContactDraft(prospect.first_contact_message)) gaps.push('No valid personalised first-contact draft of 60 words or fewer ending in a question is stored.');
+  // Sales copy is generated from this verified evidence packet after CRM qualification.
+  // Requiring a pre-written draft here incorrectly kept otherwise qualified prospects in review.
   if (excludedSector) gaps.push('The sector is excluded by Tambala prospecting rules.');
   const recommendation: 'QUALIFY' | 'INVESTIGATE' | 'REJECT' =
     excludedSector ? 'REJECT' : gaps.length === 0 ? 'QUALIFY' : 'INVESTIGATE';
@@ -566,7 +567,14 @@ export async function dispatchQualifiedDiscoveryApprovals(): Promise<number> {
     // let the oldest held records occupy the first ten slots forever and starve
     // newer, complete prospects from deterministic qualification.
     const prospects = allReviewCandidates
-      .filter((item) => !item.research_notes?.startsWith('Research outcome: INVESTIGATE'))
+      .filter((item) => {
+        if (!item.research_notes?.startsWith('Research outcome: INVESTIGATE')) return true;
+        // Re-evaluate older INVESTIGATE records against the current deterministic
+        // qualification rules. This safely recovers records previously held only
+        // because they lacked a pre-written Sales message, without retrying genuinely
+        // incomplete or ambiguous prospects on every cycle.
+        return buildStoredDiscoveryReview(item).recommendation === 'QUALIFY';
+      })
       .slice(0, 10);
     for (const prospect of prospects) {
       const existingApproval = approvals.find((item) =>
