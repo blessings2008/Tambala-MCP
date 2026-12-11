@@ -130,13 +130,63 @@ export async function runDuty(deps: DutyDeps, duty: StandingDuty, opts: { force?
       if (!body) throw new Error('The employee returned no work product.');
       if (!duty.report) {
         const parsed = extractHandoffs(body, duty.agent);
-        const acted = parseActions(body);
+        let acted = parseActions(body);
         body = acted.clean;
         pendingHandoffs = parsed.handoffs;
+
+        // Recover when Customer Relations returns a useful draft but omits its
+        // machine-readable action. Only destinations already verified in CRM
+        // are accepted; the shared outbox still requires Founder approval.
+        if (duty.id === 'customer-followups' && acted.actions.length === 0) {
+          const followups = context.customer_followups && typeof context.customer_followups === 'object'
+            ? context.customer_followups as Record<string, unknown>
+            : {};
+          const dueLeads = Array.isArray(followups.due_leads)
+            ? followups.due_leads.filter((lead): lead is Record<string, unknown> =>
+                Boolean(lead && typeof lead === 'object' && (lead as Record<string, unknown>).has_verified_followup_destination === true))
+            : [];
+          if (dueLeads.length > 0) {
+            const allowedNumbers = new Set(dueLeads
+              .map((lead) => String(lead.whatsapp ?? lead.phone ?? '').replace(/\\D/g, ''))
+              .filter((number) => number.length >= 8));
+            const recoveryPrompt = [
+              'ACTION RECOVERY — your previous response contained a follow-up draft but no executable action.',
+              'Use only the supplied context.customer_followups.due_leads records. Return no prose, Markdown fences, or explanation.',
+              'Under ACTIONS: output one JSON object per eligible record (maximum three), using exactly this schema:',
+              '{"type":"whatsapp","to":"+265...","purpose":"followup","contact":"verified CRM contact name","text":"final customer-ready message"}',
+              'The destination must exactly match that record’s supplied whatsapp or phone value. The contact must be its supplied name or business_name. Never invent or alter a destination. Exclude records without has_verified_followup_destination=true.',
+              'If no record is eligible, return exactly NO_ACTION_REQUIRED.',
+              'Previous draft to convert (content only):',
+              body.slice(0, 3500),
+            ].join('\\n\\n');
+            const recovered = parseActions(await deps.ask(duty, recoveryPrompt, context));
+            const digits = (value: string) => value.replace(/\\D/g, '');
+            const safeActions = recovered.actions.filter((action) =>
+              action.type === 'whatsapp' &&
+              action.purpose === 'followup' &&
+              allowedNumbers.has(digits(action.to)),
+            );
+            const rejectedRecovery = recovered.actions.length - safeActions.length;
+            acted = {
+              ...acted,
+              actions: safeActions,
+              rejected: [...acted.rejected, ...recovered.rejected,
+                ...(rejectedRecovery ? [`Rejected ${rejectedRecovery} recovery action(s): destination or purpose did not match verified CRM follow-up records.`] : [])],
+            };
+          }
+        }
+
         actionsText = await deps.actions.run({ agent: duty.agent, roleId, taskId }, acted.actions, acted.rejected);
-        if (duty.id === 'customer-followups' && acted.actions.length === 0 &&
-            /\b(?:message (?:will be|to be) queued|queued for (?:the )?(?:whatsapp )?outbox|to be sent via (?:the )?(?:authori[sz]ed )?whatsapp|will send (?:the )?follow[- ]?up)\b/i.test(body)) {
-          throw new Error('Customer follow-up duty claimed an outbound message would be queued or sent but returned no executable WhatsApp action. No customer message was sent; the duty is marked failed for safe retry.');
+        if (duty.id === 'customer-followups' && acted.actions.length === 0) {
+          const followups = context.customer_followups && typeof context.customer_followups === 'object'
+            ? context.customer_followups as Record<string, unknown>
+            : {};
+          const dueLeads = Array.isArray(followups.due_leads) ? followups.due_leads : [];
+          const eligibleDue = dueLeads.some((lead) =>
+            Boolean(lead && typeof lead === 'object' && (lead as Record<string, unknown>).has_verified_followup_destination === true));
+          if (eligibleDue || /\\b(?:message (?:will be|to be) queued|queued for (?:the )?(?:whatsapp )?outbox|to be sent via (?:the )?(?:authori[sz]ed )?whatsapp|will send (?:the )?follow[- ]?up)\\b/i.test(body)) {
+            throw new Error('Customer follow-up duty had an eligible verified contact but produced no valid WhatsApp follow-up action after recovery. No customer message was sent; the duty is marked failed for safe retry.');
+          }
         }
       }
     }
