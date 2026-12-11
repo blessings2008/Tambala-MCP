@@ -177,7 +177,7 @@ test('every routed agent has a directory entry, prompt rules and bounded runtime
   const { AGENT_PROMPT_RULES } = await import('../src/services/ai/rules.js');
   const { getAgentLimitInfo } = await import('../src/services/ai/limits.js');
   const expectedAgents = [
-    'orchestrator', 'outreach', 'followup', 'research', 'marketing', 'content',
+    'orchestrator', 'outreach', 'followup', 'research', 'marketing', 'content', 'automation',
     'finance', 'payments', 'engineering', 'strategy', 'product', 'security',
     'operations', 'people', 'legal', 'procurement', 'executive', 'rnd', 'governance',
   ].sort();
@@ -190,7 +190,7 @@ test('every routed agent has a directory entry, prompt rules and bounded runtime
     const limits = getAgentLimitInfo(agent);
     assert.ok(limits.requestsPerMinute > 0, `${agent} must have a positive request limit.`);
     assert.ok(limits.concurrency > 0, `${agent} must have a positive concurrency limit.`);
-    assert.equal(AGENT_DIRECTORY[agent].roleStatus, 'planned', `${agent} must not be auto-activated by adding a runtime profile.`);
+    assert.equal(AGENT_DIRECTORY[agent].roleStatus, agent === 'automation' ? 'active' : 'planned', `${agent} activation status must match the explicit directory record.`);
   }
 });
 test('missing department and unknown capability never fall back to an unrelated agent', () => {
