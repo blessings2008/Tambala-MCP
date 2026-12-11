@@ -177,6 +177,13 @@ export async function runDuty(deps: DutyDeps, duty: StandingDuty, opts: { force?
         }
 
         actionsText = await deps.actions.run({ agent: duty.agent, roleId, taskId }, acted.actions, acted.rejected);
+        if (duty.id === 'customer-followups') {
+          const claimsOutbound = /(?:message.{0,50}(?:queued|sent)|queued for (?:the )?whatsapp outbox|will be sent)/i.test(body);
+          const outboxConfirmed = /(?:^|\\n)✔ whatsapp:.*(?:waiting for the Founder's approval|queued for sending)/i.test(actionsText);
+          if (claimsOutbound && !outboxConfirmed) {
+            throw new Error('Customer follow-up report claimed a message was queued or sent, but the WhatsApp outbox returned no successful queue result. No customer delivery is confirmed; the duty is marked failed for safe retry.');
+          }
+        }
         if (duty.id === 'customer-followups' && acted.actions.length === 0) {
           const followups = context.customer_followups && typeof context.customer_followups === 'object'
             ? context.customer_followups as Record<string, unknown>
