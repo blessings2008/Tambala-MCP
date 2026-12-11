@@ -147,7 +147,7 @@ export async function runDuty(deps: DutyDeps, duty: StandingDuty, opts: { force?
             : [];
           if (dueLeads.length > 0) {
             const allowedNumbers = new Set(dueLeads
-              .map((lead) => String(lead.whatsapp ?? lead.phone ?? '').replace(/\\D/g, ''))
+              .map((lead) => String(lead.whatsapp ?? lead.phone ?? '').replace(/\D/g, ''))
               .filter((number) => number.length >= 8));
             const recoveryPrompt = [
               'ACTION RECOVERY — your previous response contained a follow-up draft but no executable action.',
@@ -158,9 +158,9 @@ export async function runDuty(deps: DutyDeps, duty: StandingDuty, opts: { force?
               'If no record is eligible, return exactly NO_ACTION_REQUIRED.',
               'Previous draft to convert (content only):',
               body.slice(0, 3500),
-            ].join('\\n\\n');
+            ].join('\n\n');
             const recovered = parseActions(await deps.ask(duty, recoveryPrompt, context));
-            const digits = (value: string) => value.replace(/\\D/g, '');
+            const digits = (value: string) => value.replace(/\D/g, '');
             const safeActions = recovered.actions.filter((action) =>
               action.type === 'whatsapp' &&
               action.purpose === 'followup' &&
@@ -191,7 +191,7 @@ export async function runDuty(deps: DutyDeps, duty: StandingDuty, opts: { force?
           const dueLeads = Array.isArray(followups.due_leads) ? followups.due_leads : [];
           const eligibleDue = dueLeads.some((lead) =>
             Boolean(lead && typeof lead === 'object' && (lead as Record<string, unknown>).has_verified_followup_destination === true));
-          if (eligibleDue || /\\b(?:message (?:will be|to be) queued|queued for (?:the )?(?:whatsapp )?outbox|to be sent via (?:the )?(?:authori[sz]ed )?whatsapp|will send (?:the )?follow[- ]?up)\\b/i.test(body)) {
+          if (eligibleDue || /\b(?:message (?:will be|to be) queued|queued for (?:the )?(?:whatsapp )?outbox|to be sent via (?:the )?(?:authori[sz]ed )?whatsapp|will send (?:the )?follow[- ]?up)\\b/i.test(body)) {
             throw new Error('Customer follow-up duty had an eligible verified contact but produced no valid WhatsApp follow-up action after recovery. No customer message was sent; the duty is marked failed for safe retry.');
           }
         }
